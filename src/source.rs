@@ -8,6 +8,7 @@ use std::time::UNIX_EPOCH;
 use pk_cli_core::CliError;
 
 use crate::drive;
+use crate::mirror;
 
 /// Bytes `start` up to, not including, `end`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +50,12 @@ pub fn list(source: &str) -> Result<Listed, CliError> {
         true => drive::list(source)?,
         false => on_disk(source)?,
     };
+    if listed.archives.iter().any(|a| mirror::is_mirror(&a.name)) {
+        return Err(CliError::Usage(format!(
+            "{source} holds a mirror that `tps mirror` made, and no export; the README says how \
+             to unpack it"
+        )));
+    }
     if listed.archives.is_empty() {
         return Err(CliError::NotFound(format!("no zip files in {source}")));
     }

@@ -65,6 +65,15 @@ pub enum Command {
     /// what is said, with --kinds and --species what is heard. All of it on
     /// this machine.
     Listen(ListenArgs),
+    /// Keep a second copy of the index and of the small copies, frames and
+    /// sounds, in a folder on disk or in Google Drive. Each run adds zips with
+    /// what is new and replaces the index; nothing is deleted. Unpacked over
+    /// each other in the order of their names, they are the library again.
+    ///
+    /// Exit code 1 means that it stopped early, for lack of space: run it again
+    /// to go on. The report has `destination`, `files`, `bytes`, `left`, `index`
+    /// (whether that was sent) and, after a stop, `stopped`.
+    Mirror(MirrorArgs),
     /// The models for kinds of sound and for species, and which are downloaded;
     /// `get` downloads one.
     Models {
@@ -277,6 +286,7 @@ pub struct PassArgs {
     #[arg(
         long,
         value_name = "GB",
+        value_parser = gigabytes,
         default_value_t = 2.0,
         help_heading = "Limits"
     )]
@@ -286,6 +296,7 @@ pub struct PassArgs {
     #[arg(
         long,
         value_name = "GB",
+        value_parser = gigabytes,
         default_value_t = 20.0,
         help_heading = "Limits"
     )]
@@ -298,11 +309,11 @@ pub struct PassArgs {
 
 impl PassArgs {
     pub fn scratch_bytes(&self) -> u64 {
-        (self.scratch_limit.max(0.0) * 1e9) as u64
+        (self.scratch_limit * 1e9) as u64
     }
 
     pub fn keep_free_bytes(&self) -> u64 {
-        (self.keep_free.max(0.0) * 1e9) as u64
+        (self.keep_free * 1e9) as u64
     }
 
     pub fn jobs(&self) -> usize {
@@ -625,6 +636,20 @@ pub enum ModelsCommand {
     },
 }
 
+fn gigabytes(typed: &str) -> Result<f64, String> {
+    match typed.parse::<f64>() {
+        Ok(n) if n >= 0.0 && n.is_finite() => Ok(n),
+        _ => Err("it is a number of gigabytes, 0 or more".into()),
+    }
+}
+
+fn megabytes(typed: &str) -> Result<f64, String> {
+    match typed.parse::<f64>() {
+        Ok(n) if n >= 1.0 && n.is_finite() => Ok(n),
+        _ => Err("it is a number of megabytes, 1 or more".into()),
+    }
+}
+
 /// A number from 0 to 1.
 fn share(typed: &str) -> Result<f64, String> {
     match typed.parse() {
@@ -646,4 +671,30 @@ pub enum ModelName {
     Kinds,
     /// Birds and other animals by their calls (207 MB).
     Species,
+}
+
+#[derive(Args, Debug)]
+pub struct MirrorArgs {
+    /// A folder, or gdrive:<profile>/<folder id>. Not the export's own.
+    pub destination: String,
+
+    /// The most in one zip.
+    #[arg(
+        long,
+        value_name = "MB",
+        value_parser = megabytes,
+        default_value_t = 500.0,
+        help_heading = "Limits"
+    )]
+    pub bundle_size: f64,
+
+    /// Stop when less than this would stay free on the library's disk.
+    #[arg(
+        long,
+        value_name = "GB",
+        value_parser = gigabytes,
+        default_value_t = 20.0,
+        help_heading = "Limits"
+    )]
+    pub keep_free: f64,
 }

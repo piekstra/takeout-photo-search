@@ -68,6 +68,10 @@ impl Scratch {
             .map_err(|e| CliError::Other(format!("cannot empty the scratch folder: {e}")))
     }
 
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     /// Copy in files that are kept, in place of unpacking them.
     pub fn take(&self, kept: &[PathBuf]) -> Fetched {
         let copy = |from: &PathBuf| {

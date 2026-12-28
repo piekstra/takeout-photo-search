@@ -1,8 +1,10 @@
 //! Archives in Google Drive, read through the `gdrv` command, which holds the
-//! sign-in. Only bytes that are asked for are transferred.
+//! sign-in. Reading transfers only the bytes that are asked for. `tps mirror`
+//! also lists a folder and uploads whole files.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{self, Read};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -19,6 +21,8 @@ const PROGRAM: &str = "gdrv";
 pub const SCHEME: &str = "gdrive:";
 /// For one question to gdrv. It gives up on Drive sooner by itself.
 const MOST_TIME: Duration = Duration::from_secs(300);
+/// For one upload, over a slow line.
+const MOST_UPLOAD: Duration = Duration::from_secs(6 * 3_600);
 /// How long a read may bring nothing, in seconds, unless `SILENCE` says.
 const MOST_SILENCE_S: u64 = 300;
 const SILENCE: &str = "TPS_GDRV_SILENCE";
@@ -115,6 +119,37 @@ pub fn is_there(archive: &Archive) -> bool {
     }
 }
 
+/// The folder an address names, by its id.
+pub fn folder(address: &str) -> Result<String, CliError> {
+    let item = ask(&["stat", address, "--json"])?;
+    let profile = address
+        .strip_prefix(SCHEME)
+        .and_then(|a| a.split_once('/'))
+        .map(|(profile, _)| profile);
+    match (profile, item["type"].as_str(), item["id"].as_str()) {
+        (Some(profile), Some("folder"), Some(id)) => Ok(format!("{SCHEME}{profile}/{id}")),
+        _ => Err(CliError::Usage(format!("{address} is not a folder"))),
+    }
+}
+
+/// The names in a folder.
+pub fn names(folder: &str) -> Result<HashSet<String>, CliError> {
+    let inside = ask(&["ls", folder, "--json"])?;
+    Ok(output::rows_of(&inside, "items")
+        .iter()
+        .filter_map(|f| f["path"].as_str().map(str::to_string))
+        .collect())
+}
+
+/// Upload a file, in place of one that is there. gdrv compares the md5 that
+/// Drive reports afterwards, and fails when it differs.
+pub fn put(file: &Path, address: &str) -> Result<(), CliError> {
+    let file = file
+        .to_str()
+        .ok_or_else(|| CliError::Usage("the library is not in a UTF-8 path".into()))?;
+    ask_within(&["cp", file, address, "--force", "--json"], MOST_UPLOAD).map(|_| ())
+}
+
 /// The file's address for gdrv: the folder in ours is only for `tps`.
 fn of_file(address: &str) -> Option<String> {
     let (profile, rest) = address.strip_prefix(SCHEME)?.split_once('/')?;
@@ -197,11 +232,15 @@ fn failure(code: Option<i32>, said: &str) -> CliError {
 
 /// One JSON document.
 fn ask(args: &[&str]) -> Result<Value, CliError> {
-    asking(|| ask_now(args))
+    ask_within(args, MOST_TIME)
 }
 
-fn ask_now(args: &[&str]) -> Result<Value, CliError> {
-    let out = tool::output(PROGRAM, args, MOST_TIME).map_err(|e| cannot_run(&e))?;
+fn ask_within(args: &[&str], most: Duration) -> Result<Value, CliError> {
+    asking(|| ask_now(args, most))
+}
+
+fn ask_now(args: &[&str], most: Duration) -> Result<Value, CliError> {
+    let out = tool::output(PROGRAM, args, most).map_err(|e| cannot_run(&e))?;
     if !out.status.success() {
         // With --json the error is a document on standard output.
         let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();

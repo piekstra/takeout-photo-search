@@ -5,8 +5,8 @@ Report a vulnerability privately through GitHub's
 not in a public issue. Please do not attach photos or sidecar files from your
 own library.
 
-`tps` holds no credential. Google Drive is read through the `gdrv` command,
-which owns the sign-in. The index holds where and when your photos were taken
+`tps` holds no credential. Google Drive is read, and written by `mirror`
+only, through the `gdrv` command, which owns the sign-in. The index holds where and when your photos were taken
 and who is in them: keep it as private as the photos. It is written readable by
 your user only. After `tps listen --speech-model` it also holds what is said in
 your videos, word for word. The sound that `listen` and `audio` work on lies in

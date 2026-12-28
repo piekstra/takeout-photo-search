@@ -13,8 +13,8 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// What `info` lists as this CLI's commands.
 const CAPABILITIES: &[&str] = &[
-    "index", "search", "events", "get", "scan", "moments", "describe", "listen", "models", "audio",
-    "import", "people", "albums", "status", "show",
+    "index", "search", "events", "get", "scan", "moments", "describe", "listen", "models",
+    "mirror", "audio", "import", "people", "albums", "status", "show",
 ];
 
 pub fn self_update(args: &SelfUpdateArgs, json: bool, quiet: bool) -> Result<(), CliError> {

@@ -78,6 +78,11 @@ Beside the index, a library has the files `small/` (small copies), `frames/`,
 is as private as the video. `listen` uses it in place of the video, and reads the
 video when it is missing or damaged, so it can be deleted.
 
+`mirrored` says which zip at a destination has each file. The zips are numbered,
+and unpacked in that order the newest copy of a file comes last. The name of the
+zip under way is in `settings` until its files are in `mirrored`, so the next run
+replaces one that a killed run left. `index` refuses a folder with such zips.
+
 `items` is derived. A sidecar that arrives in a later zip changes the photo in
 an earlier one, because matching always runs over everything read so far.
 

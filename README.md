@@ -54,8 +54,8 @@ remembered: `tps status` shows it, and naming another one replaces it.
 Zips in Google Drive are read through
 [`gdrv`](https://github.com/piekstra/drive-cli) 0.5.0 or newer, which holds the
 sign-in: `tps index gdrive:<profile>/<folder id>`. Only the bytes that are needed
-are transferred, so a 2 MB video in a 10 GB zip costs 2 MB, and nothing in Drive
-is changed. When the same photo is in a zip on disk too, that one is read.
+are transferred, so a 2 MB video in a 10 GB zip costs 2 MB, and reading
+changes nothing in Drive. When the same photo is in a zip on disk too, that one is read.
 
 A zip that cannot be read is named and the others are still read; the exit code
 is then 1. Zips moved to another folder are recognized and not read again.
@@ -146,6 +146,23 @@ the small copies in `small/`, the frames of videos in `frames/` and, with
 `--keep-sound`, their sound in `sound/`, which `listen` can do without. Only one
 `index` and one other pass run on a library at a time; reading it is always
 possible. `--json` works on every command.
+
+`mirror` keeps a second copy of the index, small copies, frames and sounds in a
+folder on disk or in Google Drive: `tps mirror gdrive:<profile>/<folder id>`.
+They travel in zips of up to `--bundle-size` MB; each run adds what is new and
+replaces the index. It stops when less than `--keep-free` GB would stay free on
+this disk; the exit code is then 1, `left` says how many files are not there yet,
+and the next run goes on. A run that was cut off may leave a zip that is not
+whole, which the next run replaces, so let a last run end before you rely on it.
+The index holds places, people and what is said in your videos, so choose a folder
+that is not shared. To get the library back, unpack them in the order of their
+names:
+
+```sh
+for z in tps-files-*.zip tps-index.zip; do
+  unzip -oq "$z" -d ~/.local/share/takeout-photo-search
+done
+```
 
 ## Data
 
