@@ -2,11 +2,17 @@
 
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
+#[cfg(unix)]
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{self, Receiver};
+#[cfg(unix)]
+use std::sync::Once;
 use std::time::{Duration, Instant};
 
 use crate::tool;
 
+/// How many commands can run at a time.
+pub const MOST_AT_ONCE: u16 = 64;
 /// The most that is taken of what a command prints.
 const MOST_OUTPUT: u64 = 4 << 20;
 /// How long after its end a command's output may stay open.
@@ -41,6 +47,7 @@ pub fn run(command: &str, input: &[u8], limit: Duration) -> Result<Vec<u8>, Stri
     else {
         return Err("cannot talk to it".into());
     };
+    let _running = Running::new(&child);
     tool::feed(to, input.to_vec());
     let printed = read_all(out);
     let said = read_all(err);
@@ -66,6 +73,70 @@ pub fn run(command: &str, input: &[u8], limit: Duration) -> Result<Vec<u8>, Stri
         });
     }
     Ok(printed)
+}
+
+/// The groups of the commands that run now, 0 where there is none.
+#[cfg(unix)]
+static GROUPS: [AtomicI32; MOST_AT_ONCE as usize] =
+    [const { AtomicI32::new(0) }; MOST_AT_ONCE as usize];
+
+/// While this lives, a signal that ends `tps` ends the command too. Ctrl-C
+/// reaches only `tps` itself, since the command has a group of its own.
+struct Running(Option<usize>);
+
+impl Running {
+    #[cfg(unix)]
+    fn new(child: &Child) -> Self {
+        static HANDLED: Once = Once::new();
+        HANDLED.call_once(|| {
+            for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+                let to = end_all as extern "C" fn(libc::c_int) as libc::sighandler_t;
+                // SAFETY: `end_all` calls only what a signal handler may.
+                unsafe {
+                    // Under `nohup` a hangup stays ignored.
+                    if libc::signal(signal, to) == libc::SIG_IGN {
+                        libc::signal(signal, libc::SIG_IGN);
+                    }
+                }
+            }
+        });
+        let group = i32::try_from(child.id()).unwrap_or(0);
+        let free = |g: &AtomicI32| {
+            g.compare_exchange(0, group, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+        };
+        Running(GROUPS.iter().position(free))
+    }
+
+    #[cfg(not(unix))]
+    fn new(_: &Child) -> Self {
+        Running(None)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(i) = self.0 {
+            GROUPS[i].store(0, Ordering::SeqCst);
+        }
+    }
+}
+
+#[cfg(unix)]
+extern "C" fn end_all(signal: libc::c_int) {
+    for g in &GROUPS {
+        let group = g.load(Ordering::SeqCst);
+        if group > 0 {
+            // SAFETY: a group made in `run`, whose command has not ended.
+            unsafe { libc::killpg(group, libc::SIGKILL) };
+        }
+    }
+    // SAFETY: both may be called here. `tps` then ends as it would have.
+    unsafe {
+        libc::signal(signal, libc::SIG_DFL);
+        libc::raise(signal);
+    }
 }
 
 /// Read a pipe to its end, or to just past the most that is taken.

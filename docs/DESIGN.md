@@ -133,6 +133,10 @@ and on its standard output plain text or one JSON object with `text` and
 request. `tps` ships the contract and a neutral example. The rubric, the model
 and the cost are the user's.
 
+**Import.** An item's lines replace its texts of the same source and set its row
+in `done`, so the pass for that source leaves it alone from then on. The model in
+both is what the lines say, or none.
+
 ## What the first version leaves out
 
 - `.tgz` exports and unpacked folders.

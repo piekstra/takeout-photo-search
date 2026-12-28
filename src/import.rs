@@ -64,12 +64,18 @@ pub fn run(library: &Library, args: &ImportArgs, json: bool) -> Result<(), CliEr
     }
     let tx = write(&library.db)?;
     let items = found.len();
-    let mut replaced = 0;
+    let mut kept = 0;
+    let mut replaced: BTreeMap<&str, i64> = Pass::ALL.map(|p| (p.source(), 0)).into();
     for ((item, _), (pass, model, pieces)) in found {
-        replaced += tx
+        let earlier: i64 = tx
             .prepare_cached("SELECT count(*) FROM texts WHERE item = ?1 AND source = ?2")
-            .and_then(|mut q| q.query_row([&item, pass.source()], |r| r.get::<_, i64>(0)))
+            .and_then(|mut q| q.query_row([&item, pass.source()], |r| r.get(0)))
             .map_err(db_error)?;
+        if args.keep_existing && earlier > 0 {
+            kept += 1;
+            continue;
+        }
+        *replaced.entry(pass.source()).or_default() += earlier;
         texts::store(&tx, pass, &item, model.as_deref(), Ok(pieces))?;
     }
     match args.dry_run {
@@ -82,17 +88,21 @@ pub fn run(library: &Library, args: &ImportArgs, json: bool) -> Result<(), CliEr
         "import-report",
         json!({
             "lines": lines,
-            "items": items,
+            "items": items - kept,
+            "kept": kept,
             "replaced": replaced,
             "unknown": unknown,
             "dry_run": args.dry_run,
         }),
         |v| {
             println!(
-                "{} lines for {} items, in place of {} earlier texts; \
-                 {} lines for files not in the index",
-                v["lines"], v["items"], v["replaced"], v["unknown"]
+                "{} lines; {} items take theirs, {kept} keep what they had; \
+                 {} lines are for files not in the index",
+                v["lines"], v["items"], v["unknown"]
             );
+            for (source, n) in replaced.iter().filter(|(_, n)| **n > 0) {
+                println!("{n} earlier texts of what is {source} are replaced");
+            }
             if args.dry_run {
                 println!("nothing is changed");
             }

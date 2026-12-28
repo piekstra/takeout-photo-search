@@ -92,8 +92,9 @@ model on your own machine. **If your command sends pictures to a service, they
 leave your machine**; `tps` itself sends nothing. `--dry-run` shows a request.
 
 `import` takes in descriptions you already have, as lines of JSON. An item's
-lines replace what the index had for it from the same `source`; `--dry-run` says
-how much that is.
+lines replace what the index had for it from the same `source`, and
+`describe` then passes a described item over. `--dry-run` says how many
+texts would be replaced, and `--keep-existing` replaces none.
 
 The library is a folder, `~/.local/share/takeout-photo-search` unless
 `--library` or `TPS_LIBRARY` names another: the index, which is one SQLite file,

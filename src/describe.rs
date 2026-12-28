@@ -121,10 +121,10 @@ pub fn run(
     let mut stopped = None;
     // In small groups, so that a stop loses little and a command that does
     // not work at all is not run for every photo.
-    for group in tasks.chunks(args.jobs.max(1)) {
+    for group in tasks.chunks(usize::from(args.jobs)) {
         each_in_parallel(
             group,
-            args.jobs.max(1),
+            usize::from(args.jobs),
             |t| {
                 let input = t.request.to_string();
                 plug::run(&args.command, input.as_bytes(), limit).and_then(|out| answer(&out))
@@ -148,7 +148,7 @@ pub fn run(
                 }
             },
         )?;
-        if in_a_row.len() >= args.give_up.max(1) {
+        if in_a_row.len() >= args.give_up as usize {
             let last = in_a_row.last().map_or("", |(_, e)| e);
             stopped = Some(format!(
                 "{} failures in a row, the last: {last}. These items are tried again next time",
