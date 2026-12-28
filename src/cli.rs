@@ -100,7 +100,9 @@ pub enum Command {
 
 #[derive(Args, Debug)]
 pub struct IndexArgs {
-    /// A zip, or a folder of zips.
+    /// A zip, or a folder of zips, on disk or in Google Drive as
+    /// gdrive:<profile>/<folder id> of the `gdrv` command, 0.5.0 or newer. Sign
+    /// in first with `gdrv login --profile <NAME>`.
     #[arg(required = true, value_name = "SOURCE")]
     pub sources: Vec<String>,
 
@@ -112,7 +114,7 @@ pub struct IndexArgs {
 
     /// Also take out of the index the zips that are gone from the folders
     /// given here. Those from other folders stay: their disk may only not be
-    /// connected.
+    /// connected. Nothing is taken out when Google Drive could not be read.
     #[arg(long)]
     pub forget_missing: bool,
 }

@@ -9,8 +9,8 @@ Nothing leaves your machine unless you plug in a command that sends it.
 
 Unofficial; not affiliated with or endorsed by Google.
 
-**Status:** being built. Zips on disk can be indexed, searched, scanned and read
-from; [docs/DESIGN.md](docs/DESIGN.md) has what comes next.
+**Status:** being built. Exports can be indexed, searched, scanned and read from;
+[docs/DESIGN.md](docs/DESIGN.md) has what comes next.
 
 ## Install
 
@@ -51,9 +51,24 @@ its photo in another.
 the camera's own offset and the time in the file name come first. It is
 remembered: `tps status` shows it, and naming another one replaces it.
 
+Zips in Google Drive are read through
+[`gdrv`](https://github.com/piekstra/drive-cli) 0.5.0 or newer, which holds the
+sign-in: `tps index gdrive:<profile>/<folder id>`. Only the bytes that are needed
+are transferred, so a 2 MB video in a 10 GB zip costs 2 MB, and nothing in Drive
+is changed. When the same photo is in a zip on disk too, that one is read.
+
 A zip that cannot be read is named and the others are still read; the exit code
 is then 1. Zips moved to another folder are recognized and not read again.
+`scan` and `listen` do the same: they leave the zip's files for the next run.
 `--forget-missing` takes out zips that are gone from the folders you name.
+
+When the sign-in to Google Drive lapses during a run, nothing more is asked of
+Drive. `index` still reads the zips on disk, counts the others as `not_reached`
+for the next run, and forgets nothing; `get` gives what it could not fetch the
+code `sign_in`. A read that brings nothing ends after five minutes
+(`TPS_GDRV_SILENCE` is that time in seconds). `search`, `show` and `status` never ask
+Drive: `status` counts the zips there as `archives_in_drive`, and only those on
+disk can be `archives_missing`.
 
 In a search every word or quoted phrase must appear somewhere in what is known
 about a photo: its name, caption, albums, people and place. Words match by stem

@@ -245,7 +245,9 @@ pub fn run(
             v["scanned"], v["failed"], v["left"]
         );
         if gone > 0 {
-            println!("{gone} skipped: their zip is not there any more");
+            println!(
+                "{gone} skipped: their zip is gone or has changed; `tps index` reads it again"
+            );
         }
     });
     Ok(outcome)

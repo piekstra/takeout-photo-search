@@ -248,8 +248,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("x.zip");
         fs::write(&path, bytes).unwrap();
-        let archive = crate::source::archives(path.to_str().unwrap())
+        let archive = crate::source::list(path.to_str().unwrap())
             .unwrap()
+            .archives
             .remove(0);
         (dir, archive)
     }

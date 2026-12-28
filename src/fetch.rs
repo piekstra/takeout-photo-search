@@ -132,7 +132,10 @@ impl Drop for Scratch {
 #[derive(Default)]
 pub struct Unread {
     addresses: Vec<String>,
+    /// Drive did not take the sign-in: none of its archives can be read.
     refused: bool,
+    /// This disk cannot be written.
+    not_written: bool,
     /// What the report says.
     pub why: Option<String>,
 }
@@ -143,15 +146,17 @@ impl Unread {
         let Some(e) = &fetched.stopped else { return };
         self.addresses
             .extend(batch.first().map(|l| l.archive.address.clone()));
-        self.refused |= e.is_auth() || fetched.not_written;
+        self.refused |= e.is_auth();
+        self.not_written |= fetched.not_written;
         self.why = Some(e.message().to_string());
     }
 
     pub fn skips(&self, batch: &[Located]) -> bool {
-        self.refused
-            || batch
-                .iter()
-                .any(|l| self.addresses.contains(&l.archive.address))
+        self.not_written
+            || batch.iter().any(|l| {
+                (self.refused && l.archive.is_in_drive())
+                    || self.addresses.contains(&l.archive.address)
+            })
     }
 }
 
@@ -316,6 +321,31 @@ mod tests {
         assert_eq!(split(1_000, 9), ["a0 a50 a110", "b0 b10 b510"]);
         assert_eq!(split(1_000, 2), ["a0 a50", "a110", "b0 b10", "b510"]);
         assert!(batches(Vec::new(), 100, 9).is_empty());
+    }
+
+    #[test]
+    fn a_refused_sign_in_keeps_only_drive_out() {
+        let batch = |address: &str| {
+            let mut l = located("z", 0, 1);
+            l.archive.address = address.into();
+            [l]
+        };
+        let stopped = |e: CliError, not_written| Fetched {
+            files: Vec::new(),
+            stopped: Some(e),
+            not_written,
+        };
+        let mut unread = Unread::default();
+        let first = batch("gdrive:me/F/1");
+        unread.note(
+            &first,
+            &stopped(CliError::Upstream("no answer".into()), false),
+        );
+        assert!(unread.skips(&first) && !unread.skips(&batch("gdrive:me/F/2")));
+        unread.note(&first, &stopped(CliError::Auth("lapsed".into()), false));
+        assert!(unread.skips(&batch("gdrive:me/F/2")) && !unread.skips(&batch("/z.zip")));
+        unread.note(&first, &stopped(CliError::Other("full".into()), true));
+        assert!(unread.skips(&batch("/z.zip")));
     }
 
     #[test]

@@ -25,7 +25,7 @@ records where each member lies, and from then on reads only the members it
 needs. A 2 MB video in a 10 GB zip costs 2 MB.
 
 Both kinds of source go through one operation, "these byte ranges of this
-archive": a seek on disk, `gdrv cat --range` for Drive. So there is no download
+archive": a seek on disk, `gdrv cat --ranges-from` (0.5.0) for Drive. So there is no download
 step and no unpacking step, and the most a run holds on disk is the batch of
 members it is working on (`--scratch-limit`).
 
@@ -65,6 +65,13 @@ it was.
 | `texts_fts` | | FTS5 over `texts` |
 | `loud` | stretch of sound in a video | Start, end and the loudest level |
 | `done` | item and pass | When, with which model, and the error if it failed |
+
+An archive's address is a path, or `gdrive:<profile>/<folder id>/<file id>`. Its
+stamp is `<size>-<time changed>` on disk and `<size>-<md5>` in Drive. An archive
+is unchanged while address and stamp are the same. In Drive the file id and the
+stamp say so wherever the file is now; on disk a zip with the same name and stamp
+counts as moved once the old one is gone. After a refused sign-in Drive is not
+asked again in that run, no item is marked, and no archive is forgotten.
 
 `items` is derived. A sidecar that arrives in a later zip changes the photo in
 an earlier one, because matching always runs over everything read so far.

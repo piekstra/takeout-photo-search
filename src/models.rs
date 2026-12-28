@@ -15,7 +15,8 @@ use crate::cli::ModelName;
 pub struct Model {
     pub name: &'static str,
     pub what: &'static str,
-    /// Kept with what it finds.
+    /// Kept with what it finds. The species pass knows its own texts by it
+    /// (`texts::Pass`), so another model needs a schema step for the old ones.
     pub label: &'static str,
     pub license: &'static str,
     url: &'static str,
@@ -80,7 +81,8 @@ pub fn list(library: &Path, json: bool) {
                 "model": m.label,
                 "license": m.license,
                 "megabytes": m.bytes / 1_000_000,
-                "downloaded": m.path(library).is_file(),
+                // Its size; `get` looks at all of it.
+                "downloaded": fs::metadata(m.path(library)).is_ok_and(|f| f.len() == m.bytes),
             })
         })
         .collect();
