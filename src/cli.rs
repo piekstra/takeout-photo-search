@@ -65,6 +65,11 @@ pub enum Command {
     /// what is said, with --kinds and --species what is heard. All of it on
     /// this machine.
     Listen(ListenArgs),
+    /// Keep a second copy of the index and of the small copies, frames and
+    /// sounds, in a folder on disk or in Google Drive. Each run adds zips with
+    /// what is new and replaces the index; nothing is deleted. Unpacked over
+    /// each other in the order of their names, they are the library again.
+    Mirror(MirrorArgs),
     /// The models for kinds of sound and for species, and which are downloaded;
     /// `get` downloads one.
     Models {
@@ -626,6 +631,13 @@ pub enum ModelsCommand {
 }
 
 /// A number from 0 to 1.
+fn megabytes(typed: &str) -> Result<f64, String> {
+    match typed.parse::<f64>() {
+        Ok(n) if n >= 1.0 && n.is_finite() => Ok(n),
+        _ => Err("it is a number of megabytes, 1 or more".into()),
+    }
+}
+
 fn share(typed: &str) -> Result<f64, String> {
     match typed.parse() {
         Ok(n) if (0.0..=1.0).contains(&n) => Ok(n),
@@ -646,4 +658,29 @@ pub enum ModelName {
     Kinds,
     /// Birds and other animals by their calls (207 MB).
     Species,
+}
+
+#[derive(Args, Debug)]
+pub struct MirrorArgs {
+    /// A folder, or gdrive:<profile>/<folder id>. Not the export's own.
+    pub destination: String,
+
+    /// The most in one zip.
+    #[arg(
+        long,
+        value_name = "MB",
+        value_parser = megabytes,
+        default_value_t = 500.0,
+        help_heading = "Limits"
+    )]
+    pub bundle_size: f64,
+
+    /// Stop when less than this would stay free on the library's disk.
+    #[arg(
+        long,
+        value_name = "GB",
+        default_value_t = 20.0,
+        help_heading = "Limits"
+    )]
+    pub keep_free: f64,
 }

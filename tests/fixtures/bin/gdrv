@@ -37,7 +37,8 @@ def entry(name):
     }
 
 
-command, address = args[0], args[1]
+command = args[0]
+address = args[2] if command == "cp" else args[1]
 ranges = sys.stdin.read().split() if "--ranges-from" in args else []
 with open(os.path.join(drive, "calls"), "a") as calls:
     calls.write(" ".join([command, address, *ranges]) + "\n")
@@ -48,6 +49,12 @@ if mode == "signed-out" or (mode == "lapses" and command == "cat"):
 profile, _, wanted = address.removeprefix("gdrive:").partition("/")
 if profile != "me":
     fail(2, "no such profile")
+if command == "cp":
+    data = open(args[1], "rb").read()
+    with open(os.path.join(drive, wanted.removeprefix("FOLDER/")), "wb") as f:
+        f.write(data)
+    print(json.dumps({"schema": "drive-copy/v1"}))
+    sys.exit(0)
 name = wanted.removeprefix("id-")
 held = os.path.isfile(os.path.join(drive, name))
 folder = wanted in ("FOLDER", home)

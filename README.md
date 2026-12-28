@@ -147,6 +147,20 @@ the small copies in `small/`, the frames of videos in `frames/` and, with
 `index` and one other pass run on a library at a time; reading it is always
 possible. `--json` works on every command.
 
+`mirror` keeps a second copy of the index, small copies, frames and sounds in a
+folder on disk or in Google Drive: `tps mirror gdrive:<profile>/<folder id>`.
+They travel in zips of up to `--bundle-size` MB; each run adds what is new and
+replaces the index. It stops when less than `--keep-free` GB would stay free.
+The index holds places, people and what is said in your videos, so choose a folder
+that is not shared. To get the library back, unpack them in the order of their
+names:
+
+```sh
+for z in tps-files-*.zip tps-index.zip; do
+  unzip -oq "$z" -d ~/.local/share/takeout-photo-search
+done
+```
+
 ## Data
 
 Place names and time zones come from [GeoNames](https://www.geonames.org)

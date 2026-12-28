@@ -13,6 +13,7 @@ mod index;
 mod kinds;
 mod library;
 mod listen;
+mod mirror;
 mod models;
 mod moments;
 mod names;
@@ -97,6 +98,10 @@ pub fn run(cli: &Cli) -> Result<Outcome, CliError> {
                 }
             }
             Ok(())
+        }
+        Command::Mirror(args) => {
+            let library = Library::open_to_change(&folder()?)?;
+            return mirror::run(&library, args, json, cli.common.quiet);
         }
         Command::Audio(args) => listen::audio(&Library::open(&folder()?)?, args, json),
         Command::Import(args) => import::run(&Library::open_to_change(&folder()?)?, args, json),

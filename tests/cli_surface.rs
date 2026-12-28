@@ -17,6 +17,7 @@ const COMMANDS: &[&[&str]] = &[
     &["moments"],
     &["describe"],
     &["listen"],
+    &["mirror"],
     &["models"],
     &["models", "get"],
     &["audio"],

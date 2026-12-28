@@ -24,7 +24,10 @@ const STEPS: &[&str] = &[
     include_str!("schema/5-video.sql"),
     include_str!("schema/6-describe.sql"),
     include_str!("schema/7-audio.sql"),
+    include_str!("schema/8-mirror.sql"),
 ];
+/// The index's file in the library folder.
+pub const INDEX: &str = "index.sqlite";
 /// Rebuilding the items of a large library keeps others waiting this long.
 const PATIENCE: Duration = Duration::from_secs(300);
 
@@ -75,7 +78,7 @@ impl Library {
             private(folder).map_err(failed)?;
         }
         only_for_the_owner();
-        let path = folder.join("index.sqlite");
+        let path = folder.join(INDEX);
         // SQLite gives the files beside it the same mode.
         private_file(&path).map_err(failed)?;
         let db = Connection::open(path).map_err(db_error)?;
@@ -101,7 +104,7 @@ impl Library {
     /// Open an index that is there, to read it.
     pub fn open(at: &Folder) -> Result<Self, CliError> {
         let folder = at.path.as_path();
-        let path = folder.join("index.sqlite");
+        let path = folder.join(INDEX);
         if !path.is_file() {
             return Err(
                 CliError::NotFound(format!("there is no index in {}", folder.display()))
