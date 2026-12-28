@@ -18,16 +18,20 @@ pub struct Piece {
 /// A pass, and the source its texts are under in a search.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Pass {
+    /// Where there is sound; it finds no text.
+    Listen,
     Describe,
     Transcribe,
     Sounds,
 }
 
 impl Pass {
+    /// Those that find text.
     pub const ALL: [Pass; 3] = [Pass::Describe, Pass::Transcribe, Pass::Sounds];
 
     pub fn name(self) -> &'static str {
         match self {
+            Pass::Listen => "listen",
             Pass::Describe => "describe",
             Pass::Transcribe => "transcribe",
             Pass::Sounds => "sounds",
@@ -36,6 +40,7 @@ impl Pass {
 
     pub fn source(self) -> &'static str {
         match self {
+            Pass::Listen => "",
             Pass::Describe => "seen",
             Pass::Transcribe => "said",
             Pass::Sounds => "heard",
@@ -86,15 +91,36 @@ pub fn store(
                 ])?;
             }
         }
-        db.prepare_cached("INSERT OR REPLACE INTO done VALUES(?1, ?2, ?3, ?4, ?5)")?
-            .execute(params![
+        Ok(())
+    };
+    write().map_err(db_error)?;
+    mark(
+        db,
+        pass,
+        item,
+        model,
+        result.as_ref().err().map(String::as_str),
+    )
+}
+
+/// Note that a pass did an item, or why it could not.
+pub fn mark(
+    db: &Connection,
+    pass: Pass,
+    item: &str,
+    model: Option<&str>,
+    error: Option<&str>,
+) -> Result<(), CliError> {
+    db.prepare_cached("INSERT OR REPLACE INTO done VALUES(?1, ?2, ?3, ?4, ?5)")
+        .and_then(|mut q| {
+            q.execute(params![
                 item,
                 pass.name(),
                 Timestamp::now().to_string(),
                 model,
-                result.as_ref().err()
-            ])?;
-        Ok(())
-    };
-    write().map_err(db_error)
+                error
+            ])
+        })
+        .map(|_| ())
+        .map_err(db_error)
 }

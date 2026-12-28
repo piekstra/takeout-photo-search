@@ -210,16 +210,20 @@ enum Place {
     New(PathBuf),
 }
 
+/// The name for a copy. A name in a zip can be anything, so only its last part
+/// is used, or the id.
+pub fn plain_name(l: &Located) -> &str {
+    match l.name.rsplit(['/', '\\']).next().unwrap_or_default() {
+        "" | "." | ".." => &l.item,
+        n => n,
+    }
+}
+
 /// The original name, or with the id in it when another file has that name,
 /// there already or earlier in this run (`claimed`, in lower case, since
 /// some file systems take `A.jpg` and `a.jpg` for one).
 fn destination(folder: &Path, l: &Located, claimed: &mut HashSet<String>) -> Result<Place, String> {
-    // A name in a zip can be anything; only its last part is used.
-    let name = l.name.rsplit(['/', '\\']).next().unwrap_or_default();
-    let name = match name {
-        "" | "." | ".." => l.item.as_str(),
-        n => n,
-    };
+    let name = plain_name(l);
     let (stem, _) = names::split(name);
     let ext = &name[stem.len()..];
     for candidate in [name.to_string(), format!("{stem} {}{ext}", l.item)] {
@@ -278,7 +282,7 @@ fn write(from: &mut dyn Read, l: &Located, path: &Path) -> io::Result<()> {
 
 /// A file that came to be there since it was looked for stays too: unlike a
 /// rename, a link fails then.
-fn name_without_replacing(part: &Path, path: &Path) -> io::Result<()> {
+pub fn name_without_replacing(part: &Path, path: &Path) -> io::Result<()> {
     match fs::hard_link(part, path) {
         Ok(()) => fs::remove_file(part),
         // Some disks have no links.

@@ -10,6 +10,7 @@ mod get;
 mod import;
 mod index;
 mod library;
+mod listen;
 mod moments;
 mod names;
 mod picture;
@@ -18,7 +19,9 @@ mod plug;
 mod scan;
 mod search;
 mod show;
+mod sound;
 mod source;
+mod speech;
 mod standard;
 mod texts;
 mod times;
@@ -78,6 +81,11 @@ pub fn run(cli: &Cli) -> Result<Outcome, CliError> {
             let library = Library::open_to_change(&folder()?)?;
             return describe::run(&library, args, json, cli.common.quiet);
         }
+        Command::Listen(args) => {
+            let library = Library::open_to_change(&folder()?)?;
+            return listen::run(&library, args, json, cli.common.quiet);
+        }
+        Command::Audio(args) => listen::audio(&Library::open(&folder()?)?, args, json),
         Command::Import(args) => import::run(&Library::open_to_change(&folder()?)?, args, json),
         Command::Moments(args) => moments::run(&Library::open_to_change(&folder()?)?, args, json),
         Command::People => search::labels(&Library::open(&folder()?)?, Label::Person, json),

@@ -80,11 +80,16 @@ impl Env {
     }
 
     pub fn tps(&self, args: &[&str]) -> Ran {
+        self.tps_with(&[], args)
+    }
+
+    pub fn tps_with(&self, env: &[(&str, &str)], args: &[&str]) -> Ran {
         let out = Command::cargo_bin("tps")
             .expect("the binary builds")
             .env("HOME", self.root.path())
             .env_remove("XDG_DATA_HOME")
             .env("TPS_LIBRARY", self.root.path().join("library"))
+            .envs(env.iter().copied())
             .args(args)
             .output()
             .expect("the binary runs");

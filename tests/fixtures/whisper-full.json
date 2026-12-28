@@ -1,0 +1,30 @@
+{
+  "transcription": [
+    {
+      "offsets": { "from": 0, "to": 1000 },
+      "text": " [MUSIC PLAYING]",
+      "tokens": [{ "text": " [", "p": 0.9 }]
+    },
+    {
+      "offsets": { "from": 1000, "to": 3000 },
+      "text": " Mind the step.",
+      "tokens": [
+        { "text": "[_BEG_]", "p": 0.1 },
+        { "text": " Mind", "p": 0.8 },
+        { "text": " the", "p": 1.0 },
+        { "text": " step", "p": 0.9 }
+      ]
+    },
+    {
+      "offsets": { "from": 3000, "to": 6000 },
+      "text": " Mind the step.",
+      "tokens": [{ "text": " Mind", "p": 0.7 }]
+    },
+    {
+      "offsets": { "from": 6000, "to": 7000 },
+      "text": " Lanterns over the quay",
+      "tokens": [{ "text": " Lanterns", "p": 0.2 }]
+    },
+    { "offsets": { "from": 7000, "to": 8000 }, "text": " ..." }
+  ]
+}

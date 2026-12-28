@@ -31,6 +31,9 @@ tps scan --from 2021                           # read the photos themselves
 tps moments                                    # then: tps search --one-per-moment
 tps describe --command ./describe.sh           # with a model you choose
 tps search "brown dog" snow                    # then also finds what is seen
+tps listen --speech-model ggml-small.bin       # what is said, on this machine
+tps search --said "mind the step"
+tps audio 0a1b --from 1:20 --to 1:35 --format flac
 tps show 0a1b                                  # one item, by the start of its id
 tps get 0a1b -o ~/Desktop                      # its original
 tps search kite --ids | tps get - -o kites     # every original a search finds
@@ -90,6 +93,15 @@ their times. What the command prints is searchable: plain text, or JSON as
 [examples/describe-with-ollama.py](examples/describe-with-ollama.py) asks a
 model on your own machine. **If your command sends pictures to a service, they
 leave your machine**; `tps` itself sends nothing. `--dry-run` shows a request.
+
+`listen` finds where a video has sound at all (`--with-sound` in a search). With
+`--speech-model` it also writes down what is said, with times, through
+[whisper.cpp](https://github.com/ggml-org/whisper.cpp)'s `whisper-cli`
+(`brew install whisper-cpp`) and a
+[model](https://huggingface.co/ggerganov/whisper.cpp) you download. `audio`
+takes the sound out of one video. Both need `ffmpeg` and `ffprobe`. `show` then
+lists the stretches of `sound` and what is `said`, and `status` counts the videos
+listened to.
 
 `import` takes in descriptions you already have, as lines of JSON. An item's
 lines replace what the index had for it from the same `source`, and
