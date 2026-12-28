@@ -72,14 +72,18 @@ HEIC and camera raw files need `ffmpeg`, or on a Mac its own `sips`.
 Of a video, `scan` keeps its length, size and codecs, frames at scene changes
 and every `--frame-every` seconds, and a sheet of them as its small copy.
 `--scene-score`, `--max-frames` and `--frame-size` say which frames and how
-large. `--longer` and `--shorter` select by length in seconds, here and in
-`search`. This needs `ffmpeg` and `ffprobe`; without them videos are left out,
-which the run says, and photos are still scanned. The short videos of live and motion photos are tied to their photo and
-left out unless you give `--motion`.
+large. `show` then has the video's `duration_s`, `fps`, `video_codec`,
+`audio_codec` and `frames`, each with its `at_s`, `why` (`first`, `scene` or
+`interval`) and `path`. `search --longer` and `--shorter` select by length in
+seconds. This needs `ffmpeg` and `ffprobe`; without them videos are left out,
+which the run says, and photos are still scanned. The short videos of live and
+motion photos are tied to their photo and left out unless you give `--motion`.
 
 The library is a folder, `~/.local/share/takeout-photo-search` unless
 `--library` or `TPS_LIBRARY` names another: the index, which is one SQLite file,
-and the small copies in `small/`. `--json` works on every command.
+the small copies in `small/` and the frames of videos in `frames/`. Only one
+`index` and one other pass run on a library at a time; reading it is always
+possible. `--json` works on every command.
 
 ## Data
 

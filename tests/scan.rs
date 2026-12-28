@@ -4,6 +4,7 @@ mod support;
 
 use std::fs;
 use std::io::Cursor;
+use std::path::PathBuf;
 
 use image::{ImageFormat, Rgb, RgbImage};
 use serde_json::Value;
@@ -370,6 +371,40 @@ fn a_video_says_its_length_and_gives_frames_and_a_sheet() {
     };
     assert_eq!(found(&["--longer", "7", "--shorter", "9"]), 1);
     assert_eq!(found(&["--longer", "9"]), 0);
+    assert_eq!(found(&["--longer", "8", "--shorter", "8"]), 1);
+    assert_eq!(found(&["--shorter", "7"]), 0);
+    for wrong in ["nan", "-1"] {
+        assert_eq!(e.tps(&["search", &format!("--longer={wrong}")]).code, 2);
+    }
+    assert_eq!(e.tps(&["scan", "--longer", "7"]).code, 2);
+
+    // A scan that cannot be stored leaves the frames of the one before.
+    let small = PathBuf::from(v["small_copy"].as_str().unwrap());
+    fs::remove_file(&small).unwrap();
+    fs::create_dir(&small).unwrap();
+    let again = [
+        "--json",
+        "scan",
+        "--again",
+        "--longer",
+        "7",
+        "--frame-every",
+        "9",
+    ];
+    assert!(e.tps(&again).partial()["stopped"].is_string());
+    let on_disk = || {
+        let first = PathBuf::from(v["frames"][0]["path"].as_str().unwrap());
+        let folder = first.parent().unwrap();
+        let beside = fs::read_dir(folder.parent().unwrap()).unwrap().count();
+        (fs::read_dir(folder).unwrap().count(), beside)
+    };
+    assert_eq!(item(&e, "VID_20210601_093000")["frames"], v["frames"]);
+    assert_eq!(on_disk(), (4, 1));
+    fs::remove_dir(&small).unwrap();
+    assert_eq!(e.tps(&again).json()["scanned"], 1);
+    let frames = item(&e, "VID_20210601_093000")["frames"].clone();
+    assert_eq!(frames.as_array().unwrap().len(), 2, "{frames}");
+    assert_eq!(on_disk(), (2, 1));
 }
 
 #[test]

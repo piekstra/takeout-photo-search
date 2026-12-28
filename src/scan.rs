@@ -70,6 +70,23 @@ pub fn frame_path(library: &Path, item: &str, at_ms: i64) -> PathBuf {
     frames_folder(library, item).join(format!("{at_ms}.jpg"))
 }
 
+/// Where they are until the index says that they are kept.
+fn new_frames(library: &Path, item: &str) -> PathBuf {
+    frames_folder(library, item).with_extension("new")
+}
+
+/// Put the frames of a scan in place of those of the one before, if any.
+fn place_frames(library: &Path, item: &str) -> std::io::Result<()> {
+    let (kept, new) = (frames_folder(library, item), new_frames(library, item));
+    if kept.exists() {
+        fs::remove_dir_all(&kept)?;
+    }
+    if new.exists() {
+        fs::rename(&new, &kept)?;
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct Facts {
     camera: Camera,
@@ -92,6 +109,14 @@ pub fn run(
     {
         return Err(CliError::Usage(
             "--frame-every is more than 0 seconds and --scene-score from 0 to 1".into(),
+        ));
+    }
+    let by_length = args.filter.longer.or(args.filter.shorter).is_some();
+    if by_length && !args.again {
+        return Err(CliError::Usage(
+            "a video's length is known once it is scanned: --longer and --shorter work here \
+             only with --again"
+                .into(),
         ));
     }
     let filter = Filter::new(&args.filter)?;
@@ -177,6 +202,8 @@ pub fn run(
                 // and others can write in between.
                 let tx = write(db)?;
                 store(&tx, &l.item, args.small, result)?;
+                place_frames(folder, &l.item)
+                    .map_err(|e| CliError::Other(format!("cannot keep the frames: {e}")))?;
                 index::set(&tx, index::STALE, "1")?;
                 tx.commit().map_err(db_error)
             },
@@ -355,6 +382,9 @@ fn read_video(library: &Path, l: &Located, path: &Path, args: &ScanArgs) -> Resu
     let facts = facts_of_video(library, l, path, &folder, args);
     // Now, and not with the batch: the pictures come on top of its size.
     let _ = fs::remove_dir_all(&folder);
+    if facts.is_err() {
+        let _ = fs::remove_dir_all(new_frames(library, &l.item));
+    }
     facts
 }
 
@@ -378,9 +408,11 @@ fn facts_of_video(
         write_whole(&to, &jpeg)
             .map_err(|e| Fault::Here(format!("cannot write {}: {e}", to.display())))
     };
-    let kept = frames_folder(library, &l.item);
-    if kept.exists() {
-        fs::remove_dir_all(&kept).map_err(|e| e.to_string())?;
+    let new = new_frames(library, &l.item);
+    // What a run that was killed left.
+    if new.exists() {
+        fs::remove_dir_all(&new)
+            .map_err(|e| Fault::Here(format!("cannot empty {}: {e}", new.display())))?;
     }
     let mut look = None;
     let mut pictures = Vec::new();
@@ -390,7 +422,7 @@ fn facts_of_video(
         look = look.or_else(|| Some(picture::look(&image)));
         if args.frame_size > 0 {
             let jpeg = picture::small(&image, args.frame_size)?;
-            written(frame_path(library, &l.item, f.at_ms), jpeg)?;
+            written(new.join(format!("{}.jpg", f.at_ms)), jpeg)?;
         }
         if args.small > 0 {
             if image.width().max(image.height()) > args.small {

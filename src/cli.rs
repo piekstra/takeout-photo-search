@@ -139,12 +139,13 @@ pub struct FilterArgs {
     #[arg(long, value_enum, help_heading = "Filters")]
     pub kind: Option<KindArg>,
 
-    /// Videos of at least this many seconds. Known after `tps scan`.
-    #[arg(long, value_name = "SECONDS", help_heading = "Filters")]
+    /// Videos of at least this many seconds. Known after `tps scan`, so there
+    /// it works only with --again.
+    #[arg(long, value_name = "SECONDS", value_parser = seconds, help_heading = "Filters")]
     pub longer: Option<f64>,
 
     /// Videos of at most this many seconds.
-    #[arg(long, value_name = "SECONDS", help_heading = "Filters")]
+    #[arg(long, value_name = "SECONDS", value_parser = seconds, help_heading = "Filters")]
     pub shorter: Option<f64>,
 
     /// A phrase in a description of what is seen.
@@ -346,4 +347,11 @@ pub struct MomentsArgs {
     /// same picture; unrelated pictures differ in about 32.
     #[arg(long, value_name = "BITS", default_value_t = 10)]
     pub look_distance: u32,
+}
+
+fn seconds(typed: &str) -> Result<f64, String> {
+    match typed.parse::<f64>() {
+        Ok(n) if n >= 0.0 && n.is_finite() => Ok(n),
+        _ => Err("it is a number of seconds, 0 or more".into()),
+    }
 }

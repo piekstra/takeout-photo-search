@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use image::imageops::{self, FilterType};
 use image::{DynamicImage, RgbImage};
@@ -66,9 +66,17 @@ pub fn can_read() -> bool {
 /// Run one of ffmpeg's programs on one file and return what it printed. A
 /// "video" can be a playlist that names other places; those are not opened.
 pub fn run<S: AsRef<OsStr>>(program: &str, args: &[S]) -> Result<Vec<u8>, String> {
+    run_within(program, args, MOST_TIME)
+}
+
+fn run_within<S: AsRef<OsStr>>(
+    program: &str,
+    args: &[S],
+    most: Duration,
+) -> Result<Vec<u8>, String> {
     let mut all = ["-protocol_whitelist", "file"].map(OsStr::new).to_vec();
     all.extend(args.iter().map(AsRef::as_ref));
-    tool::run(program, &all, MOST_TIME)
+    tool::run(program, &all, most)
 }
 
 pub fn probe(path: &Path) -> Result<Probe, String> {
@@ -172,11 +180,15 @@ pub fn frames(
         every_s: every,
         ..choice
     };
-    let found = chosen(video, folder, true, choice);
+    let started = Instant::now();
+    let found = chosen(video, folder, true, choice, MOST_TIME);
+    let left = MOST_TIME.saturating_sub(started.elapsed());
     let enough = |f: &Vec<Frame>| f.len() as f64 + 1.0 >= duration / every / 2.0;
     let mut found = match found {
         Ok(f) if !f.is_empty() && enough(&f) => f,
-        _ => chosen(video, folder, false, choice)?,
+        // Both share the time: one that hangs would only hang again.
+        Err(e) if left.is_zero() => return Err(e),
+        _ => chosen(video, folder, false, choice, left)?,
     };
     if found.is_empty() {
         return Err("no frame of it could be read".into());
@@ -190,6 +202,7 @@ fn chosen(
     folder: &Path,
     key_frames: bool,
     choice: Choice,
+    most_time: Duration,
 ) -> Result<Vec<Frame>, String> {
     let Choice {
         every_s: every,
@@ -225,12 +238,13 @@ fn chosen(
     args.extend([OsStr::new(&filter)]);
     args.extend(["-fps_mode", "vfr", "-q:v", "3", "-frames:v", &at_most].map(OsStr::new));
     args.push(to.as_os_str());
-    let printed = run("ffmpeg", &args)?;
+    let printed = run_within("ffmpeg", &args, most_time)?;
     let mut out = Vec::new();
     for (i, (at_s, score)) in read_choice(&String::from_utf8_lossy(&printed))
         .into_iter()
         .enumerate()
     {
+        let Some(at_s) = at_s else { continue };
         let path = folder.join(format!("{:06}.jpg", i + 1));
         if path.is_file() {
             out.push(Frame {
@@ -248,13 +262,14 @@ fn chosen(
     Ok(out)
 }
 
-/// The time and scene score of each frame, from what `metadata=print` says.
-fn read_choice(printed: &str) -> Vec<(f64, f64)> {
-    let mut out: Vec<(f64, f64)> = Vec::new();
+/// The time, unless it has none, and scene score of each frame, from what
+/// `metadata=print` says.
+fn read_choice(printed: &str) -> Vec<(Option<f64>, f64)> {
+    let mut out: Vec<(Option<f64>, f64)> = Vec::new();
     for line in printed.lines() {
         if let Some((_, t)) = line.split_once("pts_time:") {
             let t = t.split_whitespace().next().and_then(|t| t.parse().ok());
-            out.push((t.unwrap_or(0.0), 0.0));
+            out.push((t.filter(|t: &f64| t.is_finite()), 0.0));
         } else if let Some(score) = line.strip_prefix("lavfi.scene_score=") {
             if let (Some(last), Ok(score)) = (out.last_mut(), score.trim().parse()) {
                 last.1 = score;
@@ -378,7 +393,13 @@ mod tests {
         let printed = "frame:0    pts:0       pts_time:0\nlavfi.scene_score=0.000000\n\
                        frame:1    pts:51200   pts_time:4.5\nlavfi.scene_score=0.420000\n\
                        frame:2    pts:90000   pts_time:9\n";
-        assert_eq!(read_choice(printed), [(0.0, 0.0), (4.5, 0.42), (9.0, 0.0)]);
+        assert_eq!(
+            read_choice(printed),
+            [(Some(0.0), 0.0), (Some(4.5), 0.42), (Some(9.0), 0.0)]
+        );
+        // It keeps its place, since the files are numbered.
+        let odd = "frame:0 pts:N pts_time:N\nframe:1 pts:1 pts_time:1\n";
+        assert_eq!(read_choice(odd), [(None, 0.0), (Some(1.0), 0.0)]);
     }
 
     #[test]
