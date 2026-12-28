@@ -191,6 +191,27 @@ fn a_program_that_does_not_work_is_not_held_against_the_videos() {
 
 #[cfg(unix)]
 #[test]
+fn speech_from_elsewhere_is_not_written_down_again() {
+    let e = env();
+    let tone = id(&e, "tone");
+    let lines = e.root.path().join("lines");
+    let line = format!(r#"{{"id": "{tone}", "source": "said", "text": "Two lanterns"}}"#);
+    fs::write(&lines, line).unwrap();
+    assert_eq!(e.tps(&["import", lines.to_str().unwrap()]).code, 0);
+    let model = model(&e, "ggml-invented.bin");
+    let path = answering(&e, &copies_fixture());
+    let args = ["--json", "listen", "--speech-model", &model];
+    let v = e.tps_with(&[("PATH", &path)], &args).json();
+    assert_eq!(
+        (&v["with_sound"], &v["with_speech"]),
+        (&1.into(), &0.into())
+    );
+    let v = e.tps(&["--json", "show", &tone]).json();
+    assert_eq!(v["said"][0]["text"], "Two lanterns");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_video_that_breaks_the_program_fails_alone() {
     let e = env();
     let mut other = video(true);
@@ -340,9 +361,35 @@ fn what_is_heard_is_named() {
     fs::write(models.join("ced-mini.onnx"), onnx(&kinds)).unwrap();
     fs::write(models.join("perch-v2.onnx"), onnx(&species)).unwrap();
 
+    // Without the species first, and with something heard from elsewhere.
+    let tone = id(&e, "tone");
+    let heard = |e: &Env| {
+        let v = e.tps(&["--json", "show", &tone]).json();
+        let all = v["heard"].as_array().cloned().unwrap_or_default();
+        let mut all: Vec<String> = all.iter().map(|h| h["model"].to_string()).collect();
+        all.sort();
+        all.join(" ")
+    };
+    assert_eq!(listen(&["--kinds"]).json()["with_named_sound"], 1);
+    assert_eq!(heard(&e), "\"ced-mini\"");
     let v = listen(&["--kinds", "--species"]).json();
+    assert_eq!((&v["listened"], &v["left"]), (&2.into(), &0.into()));
+    assert_eq!(heard(&e), "\"ced-mini\" \"perch-v2\"");
+    // The kinds alone leave the species.
+    assert_eq!(listen(&["--kinds", "--again"]).json()["listened"], 2);
+    assert_eq!(heard(&e), "\"ced-mini\" \"perch-v2\"");
+    // Lines from elsewhere replace both, and no model is asked again.
+    let lines = e.root.path().join("lines");
+    let line = format!(r#"{{"id": "{tone}", "source": "heard", "text": "Rain", "model": "x"}}"#);
+    fs::write(&lines, line).unwrap();
+    let v = e.tps(&["--json", "import", lines.to_str().unwrap()]).json();
+    assert_eq!(v["replaced"]["heard"], 2);
+    assert_eq!(listen(&["--kinds", "--species"]).json()["listened"], 0);
+    assert_eq!(heard(&e), "\"x\"");
+
+    let v = listen(&["--kinds", "--species", "--again"]).json();
     assert_eq!(
-        (&v["listened"], &v["with_kinds"]),
+        (&v["listened"], &v["with_named_sound"]),
         (&2.into(), &1.into()),
         "{v}"
     );

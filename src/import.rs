@@ -76,6 +76,10 @@ pub fn run(library: &Library, args: &ImportArgs, json: bool) -> Result<(), CliEr
             continue;
         }
         *replaced.entry(pass.source()).or_default() += earlier;
+        if pass == Pass::Sounds {
+            // The lines stand for all that is heard.
+            texts::store(&tx, Pass::Species, &item, None, Ok(vec![]))?;
+        }
         texts::store(&tx, pass, &item, None, Ok(pieces))?;
     }
     match args.dry_run {

@@ -43,6 +43,9 @@ pub const SPECIES: Model = Model {
     sha256: "50fc2b2d0cabc4653999e81e2d69857fd369becad32e3f7d54d453b9279a618b",
 };
 
+/// How the name of a download that is not finished starts.
+const PART: &str = "part-";
+
 const ALL: [&Model; 2] = [&KINDS, &SPECIES];
 
 impl Model {
@@ -91,7 +94,8 @@ pub fn get(library: &Path, which: ModelName, json: bool, quiet: bool) -> Result<
         ModelName::Species => &SPECIES,
     };
     let to = model.path(library);
-    let new = !to.is_file();
+    // One that is damaged is replaced.
+    let new = !is_whole(&to, model.sha256);
     if new {
         if !quiet {
             eprintln!(
@@ -99,7 +103,13 @@ pub fn get(library: &Path, which: ModelName, json: bool, quiet: bool) -> Result<
                 model.bytes / 1_000_000
             );
         }
-        download(model, &to)?;
+        // Once more after a connection that broke.
+        download(model, &to).or_else(|e| {
+            if !quiet {
+                eprintln!("{e}; trying once more");
+            }
+            download(model, &to)
+        })?;
     }
     output::emit(
         json,
@@ -110,13 +120,29 @@ pub fn get(library: &Path, which: ModelName, json: bool, quiet: bool) -> Result<
     Ok(())
 }
 
+fn is_whole(file: &Path, sha256: &str) -> bool {
+    fs::File::open(file).is_ok_and(|mut f| checked(&mut f, std::io::sink(), sha256).is_ok())
+}
+
+/// What a download that was killed left. A younger one may be under way.
+fn sweep(folder: &Path) {
+    for f in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let age = || f.metadata().ok()?.modified().ok()?.elapsed().ok();
+        let ours = f.file_name().to_string_lossy().starts_with(PART);
+        if ours && age().is_some_and(|a| a > Duration::from_secs(3_600)) {
+            let _ = fs::remove_file(f.path());
+        }
+    }
+}
+
 fn download(model: &Model, to: &Path) -> Result<(), CliError> {
     let failed = |e: &dyn std::fmt::Display| {
         CliError::Upstream(format!("downloading the model for {}: {e}", model.name))
     };
     let mut from = reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(20))
-        // For each read, not for all of it: a download that stalls ends.
+        // reqwest's blocking client gives each read this long, not the whole
+        // download: one that stalls ends.
         .timeout(Duration::from_secs(60))
         .build()
         .and_then(|c| c.get(model.url).send())
@@ -124,8 +150,12 @@ fn download(model: &Model, to: &Path) -> Result<(), CliError> {
         .map_err(|e| failed(&e))?;
     let folder = to.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(folder).map_err(|e| failed(&e))?;
+    sweep(folder);
     // A file of its own, also when two runs download at once.
-    let mut part = tempfile::NamedTempFile::new_in(folder).map_err(|e| failed(&e))?;
+    let mut part = tempfile::Builder::new()
+        .prefix(PART)
+        .tempfile_in(folder)
+        .map_err(|e| failed(&e))?;
     checked(&mut from, part.as_file_mut(), model.sha256).map_err(|e| failed(&e))?;
     part.persist(to).map(|_| ()).map_err(|e| failed(&e))
 }
@@ -156,12 +186,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_an_old_download_is_swept() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(7_200);
+        for (name, is_old) in [("part-a", true), ("part-b", false), ("ced-mini.onnx", true)] {
+            let f = fs::File::create(dir.path().join(name)).unwrap();
+            if is_old {
+                f.set_modified(old).unwrap();
+            }
+        }
+        sweep(dir.path());
+        let left = |name: &str| dir.path().join(name).exists();
+        assert!(!left("part-a") && left("part-b") && left("ced-mini.onnx"));
+    }
+
+    #[test]
     fn a_download_must_be_what_was_expected() {
         let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         let mut out = Vec::new();
         assert!(checked(&mut &b"abc"[..], &mut out, abc).is_ok());
         assert_eq!(out, b"abc");
         assert!(checked(&mut &b"abd"[..], &mut Vec::new(), abc).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.onnx");
+        assert!(!is_whole(&file, abc));
+        for (bytes, whole) in [("abc", true), ("ab", false)] {
+            fs::write(&file, bytes).unwrap();
+            assert_eq!(is_whole(&file, abc), whole);
+        }
         for m in ALL {
             assert_eq!(m.sha256.len(), 64);
             assert!(m.url.contains("/resolve/") && !m.url.contains("/main/"));

@@ -65,7 +65,8 @@ pub enum Command {
     /// what is said, with --kinds and --species what is heard. All of it on
     /// this machine.
     Listen(ListenArgs),
-    /// The models for kinds of sound, and which are downloaded.
+    /// The models for kinds of sound and for species, and which are downloaded;
+    /// `get` downloads one.
     Models {
         #[command(subcommand)]
         command: Option<ModelsCommand>,
@@ -607,7 +608,8 @@ impl SoundFormat {
 
 #[derive(Subcommand, Debug)]
 pub enum ModelsCommand {
-    /// Download one, from huggingface.co.
+    /// Download one, from huggingface.co. One that is there already is
+    /// checked, and replaced when it is damaged.
     Get {
         /// Which one.
         #[arg(value_enum)]
@@ -632,8 +634,8 @@ fn decibels(typed: &str) -> Result<f64, String> {
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum ModelName {
-    /// Kinds of sound: laughter, music, barking and hundreds more.
+    /// Kinds of sound: laughter, music, barking and hundreds more (10 MB).
     Kinds,
-    /// Birds and other animals by their calls.
+    /// Birds and other animals by their calls (207 MB).
     Species,
 }

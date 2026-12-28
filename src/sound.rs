@@ -53,13 +53,17 @@ pub fn extract(
     run("ffmpeg", &args).map(|_| ())
 }
 
-/// Write a video's sound to a wav file of one channel at `rate`. It goes to
-/// disk, since the sound of a long video takes hundreds of megabytes.
-pub fn wav(from: &Path, to: &Path, rate: u32) -> Result<(), String> {
-    let mut args: Vec<OsString> = ["-nostdin", "-v", "error", "-y", "-i"]
-        .map(Into::into)
-        .to_vec();
-    args.push(from.into());
+/// Write a video's sound, or a part of it with its start and length, to a wav
+/// file of one channel at `rate`. It goes to disk, since the sound of a long
+/// video takes hundreds of megabytes.
+pub fn wav(from: &Path, to: &Path, rate: u32, part: Option<(f64, f64)>) -> Result<(), String> {
+    let mut args: Vec<OsString> = ["-nostdin", "-v", "error", "-y"].map(Into::into).to_vec();
+    if let Some((start, length)) = part {
+        for (flag, s) in [("-ss", start), ("-t", length)] {
+            args.extend([flag.into(), s.to_string().into()]);
+        }
+    }
+    args.extend(["-i".into(), from.into()]);
     args.extend(["-map", "0:a:0", "-ac", "1", "-ar"].map(OsString::from));
     args.push(rate.to_string().into());
     // Exact: without a block of its own before the samples.

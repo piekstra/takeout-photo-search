@@ -137,7 +137,9 @@ request. `tps` ships the contract and a neutral example. The rubric, the model
 and the cost are the user's.
 
 **Import.** An item's lines replace its texts of the same source and set its row
-in `done`, so the pass for that source leaves it alone from then on. The model
+in `done`, so the pass for that source leaves it alone from then on. `listen` has a row for
+each of `listen`, `transcribe`, `sounds` and `species`, and does for a video only
+those that it still needs. The model
 is kept with each text, when its line names one.
 
 ## What the first version leaves out

@@ -89,7 +89,12 @@ impl Ear {
             .with_intra_threads(threads)
             .map_err(|e| e.to_string())?
             .commit_from_file(model)
-            .map_err(|e| format!("{}: {e}", model.display()))?;
+            .map_err(|e| {
+                format!(
+                    "{}: {e}; `tps models get` replaces a damaged file",
+                    model.display()
+                )
+            })?;
         Ok(Ear { session })
     }
 
@@ -106,6 +111,12 @@ impl Ear {
             .find(|d| d.len() == classes)
             .ok_or_else(|| format!("the model has no output of {classes} classes"))
     }
+}
+
+/// What each model heard in a video. One can fail without the other.
+pub struct Heard {
+    pub kinds: Vec<Piece>,
+    pub species: Result<Vec<Piece>, String>,
 }
 
 pub struct Ears {
@@ -140,26 +151,28 @@ impl Ears {
     }
 
     /// What is heard in the loud parts of a video. `wav` is at `KINDS_RATE`;
-    /// `finer` gives it at `SPECIES_RATE`, when calls make that worth it.
+    /// `finer` gives a part of it at `SPECIES_RATE`, by its start and length.
     pub fn listen(
         &mut self,
         wav: &mut Wav,
         loud: &[Loud],
-        finer: impl FnOnce() -> Result<Wav, String>,
-    ) -> Result<Vec<Piece>, String> {
+        with_species: bool,
+        finer: impl Fn(f64, f64) -> Result<Vec<f32>, String>,
+    ) -> Result<Heard, String> {
         let names: Vec<&str> = KINDS.lines().collect();
         let mut kinds = Vec::new();
         let mut calls = Vec::new();
         for start_s in starts(wav.length_s(), loud) {
-            let piece = wav.part(start_s, PIECE_S)?;
+            let mut piece = wav.part(start_s, PIECE_S)?;
             let end_s = start_s + piece.len() as f64 / f64::from(KINDS_RATE);
+            piece.resize((PIECE_S * f64::from(KINDS_RATE)) as usize, 0.0);
             let scores = self.kinds.hear(piece, names.len())?;
             let call = names.iter().zip(&scores);
             if call
                 .into_iter()
                 .any(|(n, s)| *s >= LIKELY && CALLS.contains(n))
             {
-                calls.push(start_s);
+                calls.push((start_s, end_s));
             }
             for (i, score) in scores.into_iter().enumerate() {
                 if score >= self.kind_score && !LEFT_OUT.contains(&names[i]) {
@@ -167,15 +180,26 @@ impl Ears {
                 }
             }
         }
-        let mut out = joined(kinds, |i| names[i].to_string(), models::KINDS.label);
-        let Some((ear, names)) = self.species.as_mut().filter(|_| !calls.is_empty()) else {
-            return Ok(out);
+        Ok(Heard {
+            kinds: joined(kinds, |i| names[i].to_string(), models::KINDS.label),
+            species: match with_species {
+                true => self.name_calls(&calls, finer),
+                false => Ok(Vec::new()),
+            },
+        })
+    }
+
+    fn name_calls(
+        &mut self,
+        calls: &[(f64, f64)],
+        finer: impl Fn(f64, f64) -> Result<Vec<f32>, String>,
+    ) -> Result<Vec<Piece>, String> {
+        let Some((ear, names)) = &mut self.species else {
+            return Ok(Vec::new());
         };
-        let mut wav = finer()?;
         let mut found = Vec::new();
-        for start_s in calls {
-            let mut piece = wav.part(start_s, PIECE_S)?;
-            let end_s = start_s + piece.len() as f64 / f64::from(SPECIES_RATE);
+        for &(start_s, end_s) in calls {
+            let mut piece = finer(start_s, PIECE_S)?;
             piece.resize((PIECE_S * f64::from(SPECIES_RATE)) as usize, 0.0);
             let scores = shares(&ear.hear(piece, names.len())?);
             for (i, score) in scores.into_iter().enumerate() {
@@ -184,8 +208,8 @@ impl Ears {
                 }
             }
         }
-        out.extend(joined(found, |i| names[i].clone(), models::SPECIES.label));
-        Ok(out)
+        let label = models::SPECIES.label;
+        Ok(joined(found, |i| names[i].clone(), label))
     }
 }
 

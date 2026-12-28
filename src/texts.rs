@@ -5,6 +5,7 @@ use pk_cli_core::CliError;
 use rusqlite::{params, Connection};
 
 use crate::library::db_error;
+use crate::models;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Piece {
@@ -25,11 +26,18 @@ pub enum Pass {
     Describe,
     Transcribe,
     Sounds,
+    /// Animals by their calls: what is heard too, by a model of its own.
+    Species,
 }
 
 impl Pass {
     /// Those that find text.
-    pub const ALL: [Pass; 3] = [Pass::Describe, Pass::Transcribe, Pass::Sounds];
+    pub const ALL: [Pass; 4] = [
+        Pass::Describe,
+        Pass::Transcribe,
+        Pass::Sounds,
+        Pass::Species,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -37,6 +45,7 @@ impl Pass {
             Pass::Describe => "describe",
             Pass::Transcribe => "transcribe",
             Pass::Sounds => "sounds",
+            Pass::Species => "species",
         }
     }
 
@@ -45,8 +54,34 @@ impl Pass {
             Pass::Listen => "",
             Pass::Describe => "seen",
             Pass::Transcribe => "said",
-            Pass::Sounds => "heard",
+            Pass::Sounds | Pass::Species => "heard",
         }
+    }
+
+    /// A condition on `texts`: which of its source are this pass's.
+    fn own(self) -> String {
+        let species = models::SPECIES.label;
+        match self {
+            Pass::Sounds => format!("model IS NOT '{species}'"),
+            Pass::Species => format!("model IS '{species}'"),
+            _ => "1".into(),
+        }
+    }
+
+    /// Whether this pass has an item still to do.
+    pub fn is_undone(
+        self,
+        db: &Connection,
+        item: &str,
+        retry_failed: bool,
+    ) -> Result<bool, CliError> {
+        let sql = format!(
+            "SELECT {} FROM items WHERE id = ?1",
+            self.undone(retry_failed)
+        );
+        db.prepare_cached(&sql)
+            .and_then(|mut q| q.query_row([item], |r| r.get(0)))
+            .map_err(db_error)
     }
 
     /// A condition on `items`: what this pass has still to do.
@@ -75,8 +110,11 @@ pub fn store(
 ) -> Result<(), CliError> {
     let write = || -> rusqlite::Result<()> {
         if let Ok(pieces) = &result {
-            db.prepare_cached("DELETE FROM texts WHERE item = ?1 AND source = ?2")?
-                .execute([item, pass.source()])?;
+            let own = pass.own();
+            db.prepare_cached(&format!(
+                "DELETE FROM texts WHERE item = ?1 AND source = ?2 AND {own}"
+            ))?
+            .execute([item, pass.source()])?;
             for p in pieces {
                 db.prepare_cached(
                     "INSERT INTO texts(item, source, text, start_s, end_s, model, score)

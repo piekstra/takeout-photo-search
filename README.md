@@ -103,8 +103,8 @@ leave your machine**; `tps` itself sends nothing. `--dry-run` shows a request.
 (`brew install whisper-cpp`) and a
 [model](https://huggingface.co/ggerganov/whisper.cpp) you download. `audio`
 takes the sound out of one video. Both need `ffmpeg` and `ffprobe`. `show` then
-lists the stretches of `sound` and what is `said`, and `status` counts the videos
-listened to.
+lists the stretches of `sound`, what is `said` and what is `heard`, and `status`
+counts the videos listened to.
 
 With `--kinds`, `listen` names kinds of sound in pieces of five seconds, and with
 `--species` also birds and other animals by their calls. Each has a score from 0
