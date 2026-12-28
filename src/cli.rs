@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 use pk_cli_core::CommonArgs;
 use pk_cli_selfupdate::SelfUpdateArgs;
@@ -61,6 +61,11 @@ pub enum Command {
     /// {"text": "…", "scenes": [{"start_s": 4, "end_s": 9, "text": "…"}]}.
     #[command(verbatim_doc_comment)]
     Describe(DescribeArgs),
+    /// Listen to the videos: where there is sound at all, and with
+    /// --speech-model what is said, all on this machine.
+    Listen(ListenArgs),
+    /// Take the sound out of a video, whole or a part of it.
+    Audio(AudioArgs),
     /// Take in descriptions, speech or sounds made elsewhere, one JSON object
     /// a line: `id` (or `archive` and `path` in it), `source` (seen, said or
     /// heard), `text`, and if known `start_s`, `end_s`, `score`, `model`.
@@ -165,6 +170,10 @@ pub struct FilterArgs {
     /// too.
     #[arg(long, value_name = "SECONDS", value_parser = seconds, help_heading = "Filters")]
     pub shorter: Option<f64>,
+
+    /// Videos with any sound in them. Known after `tps listen`.
+    #[arg(long, help_heading = "Filters")]
+    pub with_sound: bool,
 
     /// A phrase in a description of what is seen.
     #[arg(long, value_name = "PHRASE", help_heading = "Filters")]
@@ -456,4 +465,103 @@ pub struct ImportArgs {
     /// Change nothing; say what would be stored and replaced.
     #[arg(long)]
     pub dry_run: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct ListenArgs {
+    #[command(flatten)]
+    pub filter: FilterArgs,
+
+    /// Write down what is said, with this model file for whisper.cpp
+    /// (`ggml-….bin`). Needs `whisper-cli`.
+    #[arg(long, value_name = "FILE", help_heading = "Speech")]
+    pub speech_model: Option<PathBuf>,
+
+    /// A voice detection model for whisper.cpp, which keeps it from hearing
+    /// words in noise.
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires = "speech_model",
+        help_heading = "Speech"
+    )]
+    pub voice_model: Option<PathBuf>,
+
+    /// The language spoken, such as en or nl; auto finds it out for each
+    /// video.
+    #[arg(long, default_value = "auto", help_heading = "Speech")]
+    pub language: String,
+
+    /// Leave out speech the model is less sure of than this, from 0 to 1.
+    #[arg(
+        long,
+        value_name = "SCORE",
+        default_value_t = 0.4,
+        help_heading = "Speech"
+    )]
+    pub speech_score: f64,
+
+    /// Quieter than this is silence, in decibels below the loudest possible.
+    #[arg(
+        long,
+        value_name = "DB",
+        default_value_t = -50.0,
+        allow_hyphen_values = true
+    )]
+    pub floor: f64,
+
+    /// Also the videos of live and motion photos.
+    #[arg(long)]
+    pub motion: bool,
+
+    /// Also try again what failed before.
+    #[arg(long)]
+    pub retry_failed: bool,
+
+    /// Also listen again to what is done already.
+    #[arg(long)]
+    pub again: bool,
+
+    #[command(flatten)]
+    pub pass: PassArgs,
+}
+
+#[derive(Args, Debug)]
+pub struct AudioArgs {
+    /// A video's id, or the first characters of it. A live or motion photo's
+    /// id stands for its video.
+    pub id: String,
+
+    /// Where in the video to start: 1:20, or 80.5 seconds.
+    #[arg(long, value_name = "TIME")]
+    pub from: Option<String>,
+
+    /// Where in the video to stop.
+    #[arg(long, value_name = "TIME")]
+    pub to: Option<String>,
+
+    /// m4a is the sound as it is in the video, when all of it is taken.
+    #[arg(long, value_enum, default_value_t = SoundFormat::M4a)]
+    pub format: SoundFormat,
+
+    /// The folder to write to.
+    #[arg(short, long, value_name = "FOLDER", default_value = ".")]
+    pub output: PathBuf,
+}
+
+#[derive(ValueEnum, Debug, Clone, Copy, PartialEq)]
+pub enum SoundFormat {
+    M4a,
+    Flac,
+    Wav,
+}
+
+impl SoundFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            SoundFormat::M4a => "m4a",
+            SoundFormat::Flac => "flac",
+            SoundFormat::Wav => "wav",
+        }
+    }
 }

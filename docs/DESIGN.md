@@ -63,6 +63,7 @@ it was.
 | `moments` | photo in a group of one moment | The id of the group's first photo. Derived with `items`, once `tps moments` has said how to group. In an item's JSON it is `moment`, an id for `show` and `get`; without it the photo is in no group |
 | `texts` | piece of text | Item, source, text, start and end second, model, confidence |
 | `texts_fts` | | FTS5 over `texts` |
+| `loud` | stretch of sound in a video | Start, end and the loudest level |
 | `done` | item and pass | When, with which model, and the error if it failed |
 
 `items` is derived. A sidecar that arrives in a later zip changes the photo in
@@ -101,7 +102,7 @@ tps index <SOURCE>...     a zip, a folder of zips, or gdrive:<profile>/<folder i
 tps status                what is indexed, scanned, described
 tps search [WORDS]...     --from --to --place --near --within --person --album
                           --kind --longer --shorter --favorite --trashed --seen --said --heard
-                          --one-per-moment --newest --limit --ids --json
+                          --with-sound --one-per-moment --newest --limit --ids --json
 tps show <ID>             everything known about one item
 tps events                runs of photos close in time and place: --gap
                           --distance --min, and the filters of search
@@ -114,8 +115,9 @@ tps moments               group scanned photos of one moment: --seconds
                           --look-distance; then search --one-per-moment
 tps describe              run your model command on photos and frames
 tps import <FILE>         descriptions, speech or sounds made elsewhere
+tps listen                where videos have sound; --speech-model for what is
+                          said; then search --with-sound --said
 tps audio <ID>            a video's sound, whole or --from/--to, as wav, flac or m4a
-tps transcribe            speech to text with a local model
 tps sounds                kinds of sound with a local model, with a score
 tps mirror <DESTINATION>  the index and small copies to a Drive folder or a disk
 ```

@@ -47,6 +47,7 @@ impl Scratch {
     pub fn new(library: &Library) -> Result<Self, CliError> {
         let failed = |e: io::Error| CliError::Other(format!("cannot make a scratch folder: {e}"));
         let lock = hold(library, PASS)?;
+        Aside::sweep(&library.folder);
         let folder = library.folder.join("scratch");
         // What a run that was killed left behind.
         if folder.exists() {
@@ -69,6 +70,47 @@ impl Scratch {
     /// Unpack a batch, all of one archive.
     pub fn fetch(&self, batch: &[Located]) -> Fetched {
         unpack_into(&self.folder, batch)
+    }
+}
+
+/// A folder in the library for one file, beside the scratch folder of a pass
+/// that may be running.
+pub struct Aside(tempfile::TempDir);
+
+impl Aside {
+    const PREFIX: &str = "aside-";
+    /// One that is older was left by a run that was killed.
+    const OLD: Duration = Duration::from_secs(24 * 3_600);
+
+    /// For a file of `size` bytes, and what is made of it.
+    pub fn new(library: &Library, size: u64) -> Result<Self, CliError> {
+        Self::sweep(&library.folder);
+        let needs = size.saturating_mul(2).saturating_add(1_000_000_000);
+        if free_bytes(&library.folder).is_some_and(|free| free < needs) {
+            return Err(CliError::Other(format!(
+                "too little free space: this takes up to {:.1} GB",
+                needs as f64 / 1e9
+            )));
+        }
+        tempfile::Builder::new()
+            .prefix(Self::PREFIX)
+            .tempdir_in(&library.folder)
+            .map(Aside)
+            .map_err(|e| CliError::Other(format!("cannot make a scratch folder: {e}")))
+    }
+
+    pub fn path(&self) -> &Path {
+        self.0.path()
+    }
+
+    fn sweep(library: &Path) {
+        for f in fs::read_dir(library).into_iter().flatten().flatten() {
+            let old = || f.metadata().ok()?.modified().ok()?.elapsed().ok();
+            let ours = f.file_name().to_string_lossy().starts_with(Self::PREFIX);
+            if ours && old().is_some_and(|age| age > Self::OLD) {
+                let _ = fs::remove_dir_all(f.path());
+            }
+        }
     }
 }
 

@@ -58,6 +58,9 @@ impl Filter {
                 );
             }
         }
+        if args.with_sound {
+            f.and("items.id IN (SELECT item FROM loud)", []);
+        }
         let from = args.from.as_deref().map(days).transpose()?;
         let to = args.to.as_deref().map(days).transpose()?;
         if let (Some((first, _)), Some((_, last))) = (from, to) {

@@ -1,0 +1,374 @@
+//! `tps listen`: where videos have sound, what is said, what is heard; and
+//! `tps audio`, which takes the sound out.
+
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use pk_cli_core::{output, CliError};
+use rusqlite::{params, Connection};
+use serde_json::json;
+
+use crate::cli::{AudioArgs, ListenArgs};
+use crate::fetch::{batches, unpack_into, Aside, Scratch, Unread};
+use crate::filter::Filter;
+use crate::get::{locate, name_without_replacing};
+use crate::library::{db_error, write, Library};
+use crate::scan::{each_in_parallel, pending, short_of_space, Pending};
+use crate::show;
+use crate::sound::{self, Loud};
+use crate::speech::{self, Speech};
+use crate::texts::{self, Pass};
+use crate::video;
+use crate::Outcome;
+
+const MOST_IN_BATCH: usize = 200;
+
+/// What was found in one video before anything is transcribed.
+struct Heard {
+    loud: Vec<Loud>,
+    /// For whisper; none when there is nothing to hear.
+    wav: Option<PathBuf>,
+}
+
+pub fn run(
+    library: &Library,
+    args: &ListenArgs,
+    json: bool,
+    quiet: bool,
+) -> Result<Outcome, CliError> {
+    let db = &library.db;
+    if !video::can_read() {
+        return Err(CliError::Other(
+            "listening needs ffmpeg and ffprobe, which are not installed".into(),
+        ));
+    }
+    for model in [&args.speech_model, &args.voice_model]
+        .into_iter()
+        .flatten()
+    {
+        if !model.is_file() {
+            return Err(CliError::Usage(format!("there is no {}", model.display())));
+        }
+    }
+    let speech = args.speech_model.as_deref().map(|model| Speech {
+        model,
+        voice_model: args.voice_model.as_deref(),
+        language: &args.language,
+        least: args.speech_score,
+    });
+    if speech.is_some() && !speech::can_run() {
+        return Err(CliError::Other(format!(
+            "speech needs {} from whisper.cpp, which is not installed",
+            speech::PROGRAM
+        )));
+    }
+    let filter = Filter::new(&args.filter)?;
+    if !quiet {
+        for note in &filter.notes {
+            eprintln!("{note}");
+        }
+    }
+    let mut undone = vec![Pass::Listen.undone(args.retry_failed)];
+    if speech.is_some() {
+        undone.push(Pass::Transcribe.undone(args.retry_failed));
+    }
+    let undone = match args.again {
+        true => "1".into(),
+        false => undone.join(" OR "),
+    };
+    let motion = if args.motion {
+        ""
+    } else {
+        "AND items.motion_of IS NULL"
+    };
+    let Pending { wanted, gone, all } = pending(
+        db,
+        &format!(
+            "{} AND items.kind = 'video' {motion} AND ({undone})",
+            filter.sql
+        ),
+        &filter.values,
+        &args.pass,
+    )?;
+    let scratch = Scratch::new(library)?;
+    let total = wanted.len();
+    let (mut done, mut failed, mut with_sound, mut with_speech) = (0, 0, 0, 0);
+    let mut told = Instant::now();
+    let mut stopped = None;
+    let mut unread = Unread::default();
+    for batch in batches(wanted, args.pass.scratch_bytes(), MOST_IN_BATCH) {
+        if unread.skips(&batch) {
+            continue;
+        }
+        if let Some(why) = short_of_space(library, &args.pass, &batch) {
+            stopped = Some(why);
+            break;
+        }
+        let fetched = scratch.fetch(&batch);
+        unread.note(&batch, &fetched);
+        let work: Vec<_> = batch.iter().zip(&fetched.files).collect();
+        let mut to_transcribe: Vec<(String, PathBuf)> = Vec::new();
+        each_in_parallel(
+            &work,
+            args.pass.jobs(),
+            |(_, path)| {
+                let path = path.as_ref().map_err(Clone::clone)?;
+                hear(path, args.floor, speech.is_some())
+            },
+            |(l, _), result| {
+                let tx = write(db)?;
+                match result {
+                    Ok(heard) => {
+                        with_sound += usize::from(!heard.loud.is_empty());
+                        store_loud(&tx, &l.item, &heard.loud)?;
+                        texts::mark(&tx, Pass::Listen, &l.item, None, None)?;
+                        match heard.wav {
+                            Some(wav) => to_transcribe.push((l.item.clone(), wav)),
+                            None if speech.is_some() => {
+                                texts::store(&tx, Pass::Transcribe, &l.item, None, Ok(vec![]))?;
+                            }
+                            None => {}
+                        }
+                    }
+                    Err(e) => {
+                        failed += 1;
+                        if !quiet {
+                            eprintln!("{}: {e}", l.item);
+                        }
+                        texts::mark(&tx, Pass::Listen, &l.item, None, Some(&e))?;
+                    }
+                }
+                tx.commit().map_err(db_error)
+            },
+        )?;
+        if let Some(speech) = &speech {
+            let model = file_name(speech.model);
+            for group in to_transcribe.chunks(speech::GROUP) {
+                let files: Vec<PathBuf> = group.iter().map(|(_, f)| f.clone()).collect();
+                let said = match speech::transcribe(&files, speech) {
+                    Ok(said) => said,
+                    // Not the videos' fault: they stay to be transcribed.
+                    Err(why) => {
+                        stopped = Some(why);
+                        break;
+                    }
+                };
+                let tx = write(db)?;
+                for ((item, _), result) in group.iter().zip(said) {
+                    match &result {
+                        Ok(p) => with_speech += usize::from(!p.is_empty()),
+                        Err(e) => {
+                            failed += 1;
+                            if !quiet {
+                                eprintln!("{item}: {e}");
+                            }
+                        }
+                    }
+                    texts::store(&tx, Pass::Transcribe, item, Some(&model), result)?;
+                }
+                tx.commit().map_err(db_error)?;
+            }
+        }
+        scratch.clear()?;
+        done += work.len();
+        if stopped.is_some() {
+            break;
+        }
+        if !quiet && (told.elapsed() > Duration::from_secs(5) || done == total) {
+            eprintln!("listened to {done} of {total}");
+            told = Instant::now();
+        }
+    }
+    stopped = stopped.or(unread.why);
+    let outcome = Outcome::of(failed + usize::from(stopped.is_some()));
+    let mut report = json!({
+        "listened": done,
+        "with_sound": with_sound,
+        "failed": failed,
+        "left": all - gone - done,
+        "zips_gone": gone,
+    });
+    if speech.is_some() {
+        report["with_speech"] = json!(with_speech);
+    }
+    if let Some(why) = stopped {
+        report["stopped"] = json!(why);
+    }
+    output::emit(json, "listen-report", report, |v| {
+        print!("{done} videos, {with_sound} with sound");
+        if speech.is_some() {
+            print!(", {with_speech} with speech");
+        }
+        println!("; {failed} failed, {} left", v["left"]);
+        if let Some(why) = v["stopped"].as_str() {
+            println!("stopped: {why}");
+        }
+    });
+    Ok(outcome)
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn hear(path: &Path, floor: f64, speech: bool) -> Result<Heard, String> {
+    let nothing = Heard {
+        loud: Vec::new(),
+        wav: None,
+    };
+    if video::probe(path)?.audio_codec.is_none() {
+        return Ok(nothing);
+    }
+    let wav = path.with_extension("wav");
+    sound::wav(path, &wav, speech::RATE)?;
+    let samples = sound::samples(File::open(&wav).map_err(|e| e.to_string())?)?;
+    let loud = sound::loud(samples, speech::RATE, floor);
+    if loud.is_empty() || !speech {
+        let _ = std::fs::remove_file(&wav);
+        return Ok(Heard { loud, wav: None });
+    }
+    Ok(Heard {
+        loud,
+        wav: Some(wav),
+    })
+}
+
+fn store_loud(db: &Connection, item: &str, loud: &[Loud]) -> Result<(), CliError> {
+    let write = || -> rusqlite::Result<()> {
+        db.prepare_cached("DELETE FROM loud WHERE item = ?1")?
+            .execute([item])?;
+        for l in loud {
+            db.prepare_cached("INSERT INTO loud VALUES(?1, ?2, ?3, ?4)")?
+                .execute(params![item, l.start_s, l.end_s, l.peak_db])?;
+        }
+        Ok(())
+    };
+    write().map_err(db_error)
+}
+
+/// `tps audio`: one video's sound, whole or a part of it.
+pub fn audio(library: &Library, args: &AudioArgs, json: bool) -> Result<(), CliError> {
+    let time = |t: &Option<String>| {
+        t.as_deref()
+            .map(|t| {
+                sound::seconds(t).ok_or_else(|| {
+                    CliError::Usage(format!(
+                        "`{}` is not a time; write 1:20 or 80.5",
+                        t.escape_debug()
+                    ))
+                })
+            })
+            .transpose()
+    };
+    let range = (time(&args.from)?, time(&args.to)?);
+    if range.1.is_some_and(|to| to <= range.0.unwrap_or(0.0)) {
+        return Err(CliError::Usage("--to is not after --from".into()));
+    }
+    let v = show::find(&library.db, &args.id)?;
+    let id = output::scalar(&v["id"]);
+    // A live or motion photo stands for its video.
+    let id = match v["kind"].as_str() {
+        Some("photo") => library
+            .db
+            .query_row("SELECT id FROM items WHERE motion_of = ?1", [&id], |r| {
+                r.get::<_, String>(0)
+            })
+            .map_err(|_| CliError::Usage(format!("{id} is a photo, without a video")))?,
+        _ => id,
+    };
+    let copies = locate(&library.db, &id)?;
+    let from = copies
+        .iter()
+        .find(|c| c.archive.is_there())
+        .ok_or_else(|| CliError::NotFound(format!("the zip of {id} is not there any more")))?;
+
+    let failed = |e: String| CliError::Other(format!("{id}: {e}"));
+    let stem = crate::names::split(&from.name).0;
+    let part = match (&args.from, &args.to) {
+        (None, None) => String::new(),
+        (a, b) => {
+            let dots = |t: &Option<String>| t.as_deref().unwrap_or("").replace(':', ".");
+            format!(" {}-{}", dots(a), dots(b))
+        }
+    };
+    let folder = &args.output;
+    std::fs::create_dir_all(folder)
+        .map_err(|e| failed(format!("cannot make {}: {e}", folder.display())))?;
+    let extension = args.format.extension();
+    let temporary = Aside::new(library, from.packed.size)?;
+    let mut fetched = unpack_into(temporary.path(), std::slice::from_ref(from));
+    if let Some(e) = fetched.stopped {
+        return Err(e);
+    }
+    let video = fetched.files.remove(0).map_err(failed)?;
+    let codec = video::probe(&video).map_err(failed)?.audio_codec;
+    if codec.is_none() {
+        return Err(CliError::NotFound(format!("{id} has no sound")));
+    }
+    let made = temporary.path().join(format!("sound.{extension}"));
+    sound::extract(&video, &made, range, codec.as_deref()).map_err(failed)?;
+    // As `get` does: a file that is there stays, and another of the same name
+    // gets the id in its own.
+    let mut to = folder.join(format!("{stem}{part}.{extension}"));
+    if to.exists() && !same(&made, &to).map_err(|e| failed(e.to_string()))? {
+        to = folder.join(format!("{stem}{part} {id}.{extension}"));
+    }
+    let new = !to.exists();
+    if new {
+        let beside = folder.join(format!(".{id}.{}.part", std::process::id()));
+        std::fs::copy(&made, &beside)
+            .and_then(|_| name_without_replacing(&beside, &to))
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&beside);
+                failed(format!("cannot write {}: {e}", to.display()))
+            })?;
+    } else if !same(&made, &to).map_err(|e| failed(e.to_string()))? {
+        return Err(failed(format!("{} is something else", to.display())));
+    }
+    let bytes = std::fs::metadata(&to).map_or(0, |m| m.len());
+    output::emit(
+        json,
+        "audio-file",
+        json!({"id": id, "path": to.display().to_string(), "bytes": bytes, "new": new}),
+        |v| println!("{}", output::scalar(&v["path"])),
+    );
+    Ok(())
+}
+
+fn same(a: &Path, b: &Path) -> std::io::Result<bool> {
+    let (mut a, mut b) = (File::open(a)?, File::open(b)?);
+    if a.metadata()?.len() != b.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut x, mut y) = (vec![0; 1 << 16], vec![0; 1 << 16]);
+    loop {
+        let n = a.read(&mut x)?;
+        if n == 0 {
+            return Ok(true);
+        }
+        b.read_exact(&mut y[..n])?;
+        if x[..n] != y[..n] {
+            return Ok(false);
+        }
+    }
+}
+
+/// The stretches of sound of one video, for `tps show`.
+pub fn loud_of(db: &Connection, item: &str) -> Result<Vec<serde_json::Value>, CliError> {
+    db.prepare_cached("SELECT start_s, end_s, peak_db FROM loud WHERE item = ?1 ORDER BY 1")
+        .and_then(|mut q| {
+            q.query_map([item], |r| {
+                Ok(json!({
+                    "start_s": r.get::<_, f64>(0)?,
+                    "end_s": r.get::<_, f64>(1)?,
+                    "peak_db": r.get::<_, f64>(2)?,
+                }))
+            })?
+            .collect()
+        })
+        .map_err(db_error)
+}

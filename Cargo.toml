@@ -33,6 +33,7 @@ pk-cli-core = { git = "https://github.com/piekstra/cli-common", tag = "v0.57.0" 
 pk-cli-selfupdate = { git = "https://github.com/piekstra/cli-common", tag = "v0.57.0" }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp", "tiff", "bmp"] }
 kamadak-exif = "0.6.2"
+tempfile = "3.27.0"
 
 [target.'cfg(unix)'.dependencies]
 # SIGPIPE back to its default, so `tps search … | head` ends quietly.
@@ -40,7 +41,6 @@ libc = "0.2"
 
 [dev-dependencies]
 assert_cmd = "2"
-tempfile = "3.27.0"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [profile.release]

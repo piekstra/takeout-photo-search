@@ -6,6 +6,7 @@ use serde_json::{json, Map, Value};
 
 use crate::index;
 use crate::library::{db_error, Library};
+use crate::listen;
 use crate::scan::{frame_path, small_path};
 use crate::texts::Pass;
 
@@ -207,6 +208,10 @@ pub fn show(library: &Library, id: &str, json: bool) -> Result<(), CliError> {
             v[pass.source()] = json!(said);
         }
     }
+    let loud = listen::loud_of(db, &output::scalar(&v["id"]))?;
+    if !loud.is_empty() {
+        v["sound"] = json!(loud);
+    }
     let small = small_path(&library.folder, &output::scalar(&v["id"]));
     if small.is_file() {
         v["small_copy"] = json!(small.display().to_string());
@@ -269,7 +274,7 @@ pub fn status(library: &Library, json: bool) -> Result<(), CliError> {
     ] {
         o.insert(key.into(), json!(count(sql)?));
     }
-    for pass in Pass::ALL {
+    for pass in [Pass::Listen].into_iter().chain(Pass::ALL) {
         let sql = format!(
             "SELECT count(*) FROM done WHERE pass = '{}' AND error IS NULL
              AND item IN (SELECT id FROM items)",

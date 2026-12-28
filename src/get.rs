@@ -278,7 +278,7 @@ fn write(from: &mut dyn Read, l: &Located, path: &Path) -> io::Result<()> {
 
 /// A file that came to be there since it was looked for stays too: unlike a
 /// rename, a link fails then.
-fn name_without_replacing(part: &Path, path: &Path) -> io::Result<()> {
+pub fn name_without_replacing(part: &Path, path: &Path) -> io::Result<()> {
     match fs::hard_link(part, path) {
         Ok(()) => fs::remove_file(part),
         // Some disks have no links.

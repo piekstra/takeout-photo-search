@@ -16,6 +16,8 @@ const COMMANDS: &[&[&str]] = &[
     &["scan"],
     &["moments"],
     &["describe"],
+    &["listen"],
+    &["audio"],
     &["import"],
     &["people"],
     &["albums"],
