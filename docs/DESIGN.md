@@ -51,7 +51,7 @@ it was.
 
 | Table | One row per | Holds |
 |---|---|---|
-| `settings` | setting | The home zone; whether `items` is behind the rest |
+| `settings` | setting | The home zone; whether `items` is behind the rest; what they were derived with (this code and the table of places), so that another `tps` derives them again and says so |
 | `archives` | zip | Address, name, size, a stamp that changes when the file does, when it was read |
 | `members` | photo or video in a zip | Folder, name, item id, kind, CRC-32, size, compressed size, method, where it starts and ends |
 | `sidecars` | JSON sidecar | Folder, name, the title it is for, the JSON itself |
@@ -71,7 +71,9 @@ has had. Opening an older index applies the rest. A step may remake what is
 derived; to what was read, scanned or described it only adds, so an upgrade
 never costs a pass. An index of a newer `tps` is refused with that reason.
 
-The tables of a pass (`facts`, `frames`, `texts`) come with that pass.
+The tables of a pass (`facts`, `frames`) come with that pass. `texts` and
+`texts_fts` come with search, which fills the sources name, caption, album,
+person and place; the passes add the others.
 
 **Sources of text**: `name`, `caption` (typed in Google Photos), `album`,
 `person`, `place`, `seen` (a model's description, per scene in a video), `said`
@@ -85,8 +87,9 @@ The tables of a pass (`facts`, `frames`, `texts`) come with that pass.
 - Without a sidecar, the camera's time is used, then the file name's.
   `time_source` says which.
 - Places come from the GeoNames table of towns over 1,000 inhabitants, built
-  into the binary. `--place` matches a name in it and everything within
-  `--within` km, so a photo from the next suburb is found too. The time zone is
+  into the binary. `--place` matches a town, region or country in it; for a town
+  also everything within `--within` km, so a photo from the next suburb is
+  found too. The time zone is
   that of the nearest town, which can be wrong close to a zone's border.
 
 ## Commands
@@ -94,10 +97,13 @@ The tables of a pass (`facts`, `frames`, `texts`) come with that pass.
 ```text
 tps index <SOURCE>...     a zip, a folder of zips, or gdrive:<profile>/<folder id>
 tps status                what is indexed, scanned, described
-tps search [WORDS]...     --from --to --place --near --person --album --kind
-                          --seen --said --heard --limit --json
+tps search [WORDS]...     --from --to --place --near --within --person --album
+                          --kind --favorite --trashed --seen --said --heard
+                          --newest --limit --ids --json
 tps show <ID>             everything known about one item
-tps events                runs of photos close in time and place
+tps events                runs of photos close in time and place: --gap
+                          --distance --min, and the filters of search
+tps people, tps albums    the labels, and how many items have each
 tps get <ID>...           the original, by its offset
 tps scan                  read the files: hashes, small copies, video facts
 tps describe              run your model command on photos and scenes

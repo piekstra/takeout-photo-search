@@ -85,6 +85,11 @@ impl Archive {
         local(Path::new(&self.address)).is_ok_and(|now| now.stamp == self.stamp)
     }
 
+    /// What its address says before the name.
+    pub fn folder(&self) -> Option<&str> {
+        self.address.rsplit_once('/').map(|(folder, _)| folder)
+    }
+
     /// Hand each span to `each`, in order, as a reader of exactly its bytes.
     /// `each` need not read to the end.
     pub fn read_each(

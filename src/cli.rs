@@ -34,6 +34,16 @@ pub enum Command {
     /// added; those already read are skipped. Exit 1 when a zip could not be
     /// read, with the others in the index.
     Index(IndexArgs),
+    /// Find photos and videos. Every word or quoted phrase must appear
+    /// somewhere in what is known about one: its names, caption, albums,
+    /// people and places, what is seen, said or heard.
+    Search(SearchArgs),
+    /// Runs of photos and videos close together in time and place.
+    Events(EventsArgs),
+    /// The face labels in the index, with how many items each has.
+    People,
+    /// The albums in the index, with how many items each has.
+    Albums,
     /// What the index holds.
     Status,
     /// Everything known about one photo or video.
@@ -61,8 +71,123 @@ pub struct IndexArgs {
     #[arg(long, value_name = "ZONE")]
     pub home_zone: Option<String>,
 
-    /// Also take out of the index what was in zips that are not there any
-    /// more.
+    /// Also take out of the index the zips that are gone from the folders
+    /// given here. Those from other folders stay: their disk may only not be
+    /// connected.
     #[arg(long)]
     pub forget_missing: bool,
+}
+
+/// Which items a command is about. Different filters must all hold.
+#[derive(Args, Debug, Default, Clone)]
+pub struct FilterArgs {
+    /// Words or quoted phrases, all of which must be found. A star at the end
+    /// matches the start of a word: `boat*`. Nothing else is special.
+    #[arg(value_name = "WORDS")]
+    pub words: Vec<String>,
+
+    /// Taken on or after: 2021, 2021-07 or 2021-07-10.
+    #[arg(long, value_name = "DATE", help_heading = "Filters")]
+    pub from: Option<String>,
+
+    /// Taken on or before; 2021 means to its last day.
+    #[arg(long, value_name = "DATE", help_heading = "Filters")]
+    pub to: Option<String>,
+
+    /// Taken in this town, region or country: "St. Louis, Missouri", Bavaria,
+    /// Japan. Repeat for any of several.
+    #[arg(long, value_name = "NAME", help_heading = "Filters")]
+    pub place: Vec<String>,
+
+    /// Taken near this position.
+    #[arg(
+        long,
+        value_name = "LAT,LON",
+        allow_hyphen_values = true,
+        help_heading = "Filters"
+    )]
+    pub near: Option<String>,
+
+    /// How far from a town's centre, or from --near, still counts.
+    #[arg(
+        long,
+        value_name = "KM",
+        default_value_t = 10.0,
+        help_heading = "Filters"
+    )]
+    pub within: f64,
+
+    /// A face label, or a word of one. Repeat for all of several together.
+    #[arg(long, value_name = "NAME", help_heading = "Filters")]
+    pub person: Vec<String>,
+
+    /// An album's title, or words of it.
+    #[arg(long, value_name = "TITLE", help_heading = "Filters")]
+    pub album: Vec<String>,
+
+    /// Only photos, or only videos.
+    #[arg(long, value_enum, help_heading = "Filters")]
+    pub kind: Option<KindArg>,
+
+    /// A phrase in a description of what is seen.
+    #[arg(long, value_name = "PHRASE", help_heading = "Filters")]
+    pub seen: Vec<String>,
+
+    /// A phrase in what is said.
+    #[arg(long, value_name = "PHRASE", help_heading = "Filters")]
+    pub said: Vec<String>,
+
+    /// A kind of sound that is heard.
+    #[arg(long, value_name = "PHRASE", help_heading = "Filters")]
+    pub heard: Vec<String>,
+
+    /// Only favorites.
+    #[arg(long, help_heading = "Filters")]
+    pub favorite: bool,
+
+    /// Also what was in the trash when the export was made.
+    #[arg(long, help_heading = "Filters")]
+    pub trashed: bool,
+}
+
+#[derive(clap::ValueEnum, Debug, Clone, Copy)]
+pub enum KindArg {
+    Photo,
+    Video,
+}
+
+#[derive(Args, Debug)]
+pub struct SearchArgs {
+    #[command(flatten)]
+    pub filter: FilterArgs,
+
+    /// The most to print; 0 for all. Default: 50, or all with --ids.
+    #[arg(long, value_name = "N")]
+    pub limit: Option<usize>,
+
+    /// Newest first instead of oldest first.
+    #[arg(long)]
+    pub newest: bool,
+
+    /// Print only the ids, one per line.
+    #[arg(long, conflicts_with = "json")]
+    pub ids: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct EventsArgs {
+    #[command(flatten)]
+    pub filter: FilterArgs,
+
+    /// A new event starts after this many hours without a photo.
+    #[arg(long, value_name = "HOURS", default_value_t = 6.0)]
+    pub gap: f64,
+
+    /// A new event starts after a move of this many km.
+    #[arg(long, value_name = "KM", default_value_t = 50.0)]
+    pub distance: f64,
+
+    /// Leave out events with fewer photos and videos.
+    #[arg(long, value_name = "N", default_value_t = 2)]
+    pub min: usize,
 }

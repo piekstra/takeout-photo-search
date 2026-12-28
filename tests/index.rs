@@ -107,6 +107,7 @@ fn a_second_run_reads_only_what_is_new() {
     let v = e.tps(&["--json", "show", &id(PHOTO)]).json();
     assert_eq!(v["time_source"], "google");
     assert_eq!(v["place"], "Reykjavík");
+    assert_eq!(e.index()["items"], 2);
 }
 
 #[test]
@@ -204,11 +205,15 @@ fn moved_zips_are_not_read_again_and_missing_ones_can_be_forgotten() {
 
     fs::remove_file(elsewhere.join("takeout-001.zip")).unwrap();
     assert_eq!(run(&[])["items"], 2);
-    let report = run(&["--forget-missing"]);
-    assert_eq!(
-        (&report["forgotten"], &report["items"]),
-        (&1.into(), &1.into())
-    );
+    let ran = e.tps(&["index", elsewhere.to_str().unwrap(), "--forget-missing"]);
+    assert!(ran.stderr.contains("takeout-001.zip"), "{}", ran.stderr);
+    let report = e.tps(&["--json", "status"]).json();
+    let left = [
+        &report["photos"],
+        &report["videos"],
+        &report["archives_missing"],
+    ];
+    assert_eq!(left, [1, 0, 0]);
 }
 
 #[test]
@@ -246,4 +251,43 @@ fn an_error_of_the_index_is_not_called_a_damaged_zip() {
     assert_eq!(ran.code, 1);
     assert!(ran.stderr.contains("the index:"), "{}", ran.stderr);
     assert!(!ran.stderr.contains("warning"), "{}", ran.stderr);
+}
+
+#[test]
+fn zips_on_a_disk_that_is_not_connected_are_not_forgotten() {
+    let e = Env::new();
+    two_zips(&e);
+    e.index();
+    let away = e.root.path().join("away");
+    fs::rename(e.export(), &away).unwrap();
+    // The empty folder a disk leaves behind.
+    fs::create_dir(e.export()).unwrap();
+    let other = e.root.path().join("other");
+    fs::create_dir(&other).unwrap();
+    fs::copy(away.join("takeout-002.zip"), other.join("new.zip")).unwrap();
+    let args = ["--json", "index", other.to_str().unwrap()];
+    let report = e.tps(&[&args[..], &["--forget-missing"]].concat()).json();
+    assert_eq!(
+        (&report["forgotten"], &report["items"]),
+        (&0.into(), &2.into())
+    );
+}
+
+#[test]
+fn items_another_tps_derived_are_derived_again() {
+    let e = Env::new();
+    two_zips(&e);
+    e.index();
+    let db = rusqlite::Connection::open(e.root.path().join("library/index.sqlite")).unwrap();
+    db.execute_batch(
+        "UPDATE items SET place = 'Elsewhere';
+         UPDATE settings SET value = '0' WHERE key = 'derived_with'",
+    )
+    .unwrap();
+    drop(db);
+    let ran = e.tps(&["--json", "show", &id(PHOTO)]);
+    assert_eq!(ran.json()["place"], "Reykjavík");
+    assert!(ran.stderr.contains("up to date"), "{}", ran.stderr);
+    let again = e.tps(&["show", &id(PHOTO)]);
+    assert!(!again.stderr.contains("up to date"), "{}", again.stderr);
 }

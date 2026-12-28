@@ -9,7 +9,7 @@ Nothing leaves your machine unless you plug in a command that sends it.
 
 Unofficial; not affiliated with or endorsed by Google.
 
-**Status:** being built. Zips on disk can be indexed and looked at;
+**Status:** being built. Zips on disk can be indexed and searched;
 [docs/DESIGN.md](docs/DESIGN.md) has what comes next.
 
 ## Install
@@ -23,6 +23,10 @@ cargo install --git https://github.com/piekstra/takeout-photo-search --locked
 ```sh
 tps index ~/Takeout --home-zone Europe/Paris   # a zip, or a folder of zips
 tps status                                     # what the index holds
+tps search boat "on the quay" --place "St. Louis, Missouri" --from 2021 --to 2022-06
+tps search --person Ann --kind video --newest
+tps events --from 2021 --min 20                # runs close in time and place
+tps people                                     # face labels; also: tps albums
 tps show 0a1b                                  # one item, by the start of its id
 ```
 
@@ -37,7 +41,12 @@ remembered: `tps status` shows it, and naming another one replaces it.
 
 A zip that cannot be read is named and the others are still read; the exit code
 is then 1. Zips moved to another folder are recognized and not read again.
-`--forget-missing` takes out what was in zips that are gone.
+`--forget-missing` takes out zips that are gone from the folders you name.
+
+In a search every word or quoted phrase must appear somewhere in what is known
+about a photo: its name, caption, albums, people and place. Words match by stem
+(`boats` finds `boat`), and `boat*` by how they start. `--place` takes towns, regions and countries, and for a
+town everything within `--within` km of it.
 
 The index is one SQLite file in `~/.local/share/takeout-photo-search`
 (`--library` or `TPS_LIBRARY` names another folder). `--json` works on every

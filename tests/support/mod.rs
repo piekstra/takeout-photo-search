@@ -1,5 +1,6 @@
 //! An invented export in a temporary folder, and `tps` run on it with its own
 //! library.
+#![allow(dead_code)] // each test file uses its own part
 
 use std::fs::{self, File};
 use std::io::Write;
@@ -89,4 +90,13 @@ impl Env {
         self.tps(&["--json", "index", export.to_str().unwrap()])
             .json()
     }
+}
+
+/// A sidecar like the fixture, with fields replaced: `(JSON pointer, value)`.
+pub fn sidecar(changes: &[(&str, Value)]) -> Vec<u8> {
+    let mut v: Value = serde_json::from_slice(&fixture("photo-with-position.json")).unwrap();
+    for (pointer, value) in changes {
+        *v.pointer_mut(pointer).expect("the fixture has the field") = value.clone();
+    }
+    serde_json::to_vec(&v).unwrap()
 }

@@ -5,15 +5,20 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pk_cli_core::CliError;
+use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
 use crate::index;
+use crate::place::distance_km;
 
 /// The tables, in steps: an index has had as many as its `user_version` says,
 /// and opening it applies the rest. A released step is never edited. A step
 /// may drop and remake what `index::resolve` derives, and then sets `stale`;
 /// to everything else it only adds.
-const STEPS: &[&str] = &[include_str!("schema/1-index.sql")];
+const STEPS: &[&str] = &[
+    include_str!("schema/1-index.sql"),
+    include_str!("schema/2-search.sql"),
+];
 /// Rebuilding the items of a large library keeps others waiting this long.
 const PATIENCE: Duration = Duration::from_secs(300);
 
@@ -27,23 +32,36 @@ pub fn db_error(e: rusqlite::Error) -> CliError {
     CliError::Other(format!("the index: {e}"))
 }
 
+/// Where a library is, and whether opening it may say something.
+pub struct Folder {
+    pub path: PathBuf,
+    pub quiet: bool,
+}
+
 /// `--library`, else the user's data folder.
-pub fn folder(chosen: Option<&Path>) -> Result<PathBuf, CliError> {
+pub fn folder(chosen: Option<&Path>, quiet: bool) -> Result<Folder, CliError> {
     if let Some(p) = chosen {
-        return Ok(p.to_path_buf());
+        return Ok(Folder {
+            path: p.to_path_buf(),
+            quiet,
+        });
     }
     let from = |var: &str| std::env::var_os(var).filter(|v| !v.is_empty());
     let data = from("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| from("HOME").map(|h| PathBuf::from(h).join(".local/share")))
         .ok_or_else(|| CliError::Usage("HOME is not set; name a folder with --library".into()))?;
-    Ok(data.join("takeout-photo-search"))
+    Ok(Folder {
+        path: data.join("takeout-photo-search"),
+        quiet,
+    })
 }
 
 impl Library {
     /// Open the index to change it, making the folder and the index if they
     /// are not there.
-    pub fn create(folder: &Path) -> Result<Self, CliError> {
+    pub fn create(at: &Folder) -> Result<Self, CliError> {
+        let folder = at.path.as_path();
         let failed =
             |e: std::io::Error| CliError::Other(format!("cannot make {}: {e}", folder.display()));
         if !folder.exists() {
@@ -57,13 +75,18 @@ impl Library {
         db.busy_timeout(PATIENCE).map_err(db_error)?;
         db.pragma_update(None, "journal_mode", "WAL")
             .map_err(db_error)?;
+        // With a write-ahead log this can lose the last steps in a power cut,
+        // never damage the index; the next run repeats them.
+        db.pragma_update(None, "synchronous", "NORMAL")
+            .map_err(db_error)?;
         db.pragma_update(None, "foreign_keys", true)
             .map_err(db_error)?;
-        Self::brought_up_to_date(db, folder)
+        Self::brought_up_to_date(db, at)
     }
 
     /// Open an index that is there, to read it.
-    pub fn open(folder: &Path) -> Result<Self, CliError> {
+    pub fn open(at: &Folder) -> Result<Self, CliError> {
+        let folder = at.path.as_path();
         let path = folder.join("index.sqlite");
         if !path.is_file() {
             return Err(
@@ -74,7 +97,7 @@ impl Library {
         let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)
             .map_err(db_error)?;
         db.busy_timeout(PATIENCE).map_err(db_error)?;
-        let library = Self::brought_up_to_date(db, folder)?;
+        let library = Self::brought_up_to_date(db, at)?;
         library
             .db
             .pragma_update(None, "query_only", true)
@@ -82,7 +105,21 @@ impl Library {
         Ok(library)
     }
 
-    fn brought_up_to_date(db: Connection, folder: &Path) -> Result<Self, CliError> {
+    fn brought_up_to_date(db: Connection, at: &Folder) -> Result<Self, CliError> {
+        let folder = at.path.as_path();
+        db.create_scalar_function(
+            "km",
+            4,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |c| {
+                let v = |i| c.get::<Option<f64>>(i);
+                Ok(match (v(0)?, v(1)?, v(2)?, v(3)?) {
+                    (Some(a), Some(b), Some(c), Some(d)) => Some(distance_km((a, b), (c, d))),
+                    _ => None,
+                })
+            },
+        )
+        .map_err(db_error)?;
         let had = version(&db)?;
         if had < STEPS.len() {
             let tx = write(&db)?;
@@ -93,13 +130,15 @@ impl Library {
                     .map_err(db_error)?;
             }
             tx.commit().map_err(db_error)?;
-            index::resolve_if_stale(&db)?;
+            index::resolve(&db, had > 0 && !at.quiet)?;
         } else if had > STEPS.len() {
             return Err(CliError::Other(format!(
                 "the index in {} was made by a newer tps",
                 folder.display()
             ))
             .with_remedy("run `tps self-update`"));
+        } else if index::derived_otherwise(&db)? {
+            index::resolve(&db, !at.quiet)?;
         }
         Ok(Library {
             db,
@@ -155,16 +194,20 @@ mod tests {
     #[test]
     fn an_index_of_a_newer_tps_is_refused_and_one_opened_twice_is_kept() {
         let dir = tempfile::tempdir().unwrap();
-        let library = Library::create(dir.path()).unwrap();
+        let at = Folder {
+            path: dir.path().to_path_buf(),
+            quiet: true,
+        };
+        let library = Library::create(&at).unwrap();
         index::set(&library.db, "kept", "yes").unwrap();
         drop(library);
-        let again = Library::create(dir.path()).unwrap();
+        let again = Library::create(&at).unwrap();
         assert_eq!(version(&again.db).unwrap(), STEPS.len());
         let kept = index::setting(&again.db, "kept").unwrap();
         assert_eq!(kept.as_deref(), Some("yes"));
         let newer = STEPS.len() as i64 + 1;
         again.db.pragma_update(None, "user_version", newer).unwrap();
-        let refused = Library::open(dir.path()).err().unwrap();
+        let refused = Library::open(&at).err().unwrap();
         assert!(refused.message().contains("newer"));
     }
 }
