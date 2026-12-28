@@ -4,8 +4,10 @@ use jiff::civil::Date;
 use jiff::ToSpan;
 use pk_cli_core::CliError;
 use rusqlite::types::Value as Sql;
+use rusqlite::Connection;
 
 use crate::cli::{FilterArgs, KindArg};
+use crate::moments;
 use crate::place::{gazetteer, Meant};
 
 /// A phrase to be found, and in which source; None for any.
@@ -94,6 +96,24 @@ impl Filter {
             }
         }
         Ok(f)
+    }
+
+    /// Of each moment, the first photo that the filter itself finds: the
+    /// group's first may be one it does not.
+    pub fn one_per_moment(&mut self, db: &Connection) -> Result<(), CliError> {
+        if !moments::are_grouped(db)? {
+            self.notes
+                .push("photos are not grouped yet; run `tps moments` first".into());
+        }
+        self.values.extend(self.values.clone());
+        let sql = &self.sql;
+        self.sql = format!(
+            "({sql}) AND (items.id NOT IN (SELECT item FROM moments) OR items.id IN
+             (SELECT id FROM (SELECT items.id, row_number() OVER (PARTITION BY moments.moment
+              ORDER BY coalesce(items.taken_utc, unixepoch(items.taken_local)), items.id) AS nth
+              FROM items JOIN moments ON moments.item = items.id WHERE {sql}) WHERE nth = 1))"
+        );
+        Ok(())
     }
 
     fn and<const N: usize>(&mut self, condition: &str, values: [Sql; N]) {

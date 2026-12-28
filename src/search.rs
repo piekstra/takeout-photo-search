@@ -7,7 +7,6 @@ use serde_json::{json, Map, Value};
 use crate::cli::SearchArgs;
 use crate::filter::Filter;
 use crate::library::{db_error, Library};
-use crate::moments;
 use crate::show;
 
 /// The most places one phrase is reported at in one video.
@@ -17,12 +16,7 @@ pub fn run(library: &Library, args: &SearchArgs, json: bool, quiet: bool) -> Res
     let db = &library.db;
     let mut filter = Filter::new(&args.filter)?;
     if args.one_per_moment {
-        filter.sql = one_per_moment(&mut filter);
-        if !moments::are_grouped(db)? {
-            filter
-                .notes
-                .push("photos are not grouped yet; run `tps moments` first".into());
-        }
+        filter.one_per_moment(db)?;
     }
     if !quiet {
         for note in &filter.notes {
@@ -89,25 +83,6 @@ pub fn run(library: &Library, args: &SearchArgs, json: bool, quiet: bool) -> Res
     Ok(())
 }
 
-/// Of each moment, the first photo that the filter itself finds: the group's
-/// first may be one it does not.
-fn one_per_moment(filter: &mut Filter) -> String {
-    let twice: Vec<_> = filter
-        .values
-        .iter()
-        .chain(&filter.values)
-        .cloned()
-        .collect();
-    filter.values = twice;
-    let sql = &filter.sql;
-    format!(
-        "({sql}) AND (items.id NOT IN (SELECT item FROM moments) OR items.id IN
-         (SELECT id FROM (SELECT items.id, row_number() OVER (PARTITION BY moments.moment
-          ORDER BY coalesce(items.taken_utc, unixepoch(items.taken_local)), items.id) AS nth
-          FROM items JOIN moments ON moments.item = items.id WHERE {sql}) WHERE nth = 1))"
-    )
-}
-
 /// Where the phrases were found, for those that say more than the item's own
 /// fields do.
 fn matches(db: &Connection, filter: &Filter, id: &str) -> Result<Vec<Value>, CliError> {
@@ -129,7 +104,7 @@ fn matches(db: &Connection, filter: &Filter, id: &str) -> Result<Vec<Value>, Cli
                     let mut o = Map::new();
                     o.insert("source".into(), json!(r.get::<_, String>(0)?));
                     o.insert("text".into(), json!(r.get::<_, String>(1)?));
-                    for (i, key) in [(2, "start"), (3, "end"), (4, "score")] {
+                    for (i, key) in [(2, "start_s"), (3, "end_s"), (4, "score")] {
                         if let Some(n) = r.get::<_, Option<f64>>(i)? {
                             o.insert(key.into(), json!(n));
                         }
@@ -165,7 +140,7 @@ fn row(item: &Value) -> Value {
         all.filter_map(Value::as_str).collect::<Vec<_>>().join(", ")
     };
     let found = item["matches"].as_array().into_iter().flatten().map(|m| {
-        let at = m["start"]
+        let at = m["start_s"]
             .as_f64()
             .map(|s| format!(" at {}", clock(s)))
             .unwrap_or_default();

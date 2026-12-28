@@ -7,6 +7,7 @@ use clap_complete::Shell;
 use pk_cli_core::CommonArgs;
 use pk_cli_selfupdate::SelfUpdateArgs;
 
+use crate::plug::MOST_AT_ONCE;
 use crate::BIN;
 
 /// A searchable local index of a Google Photos Takeout export. Reads only:
@@ -50,6 +51,22 @@ pub enum Command {
     /// Group scanned photos of the same moment: bursts, retakes, edited copies.
     /// `search --one-per-moment` then shows one of each group.
     Moments(MomentsArgs),
+    /// Describe photos and videos with a command you plug in, such as a script
+    /// that asks a vision model.
+    ///
+    /// The command runs in a shell once for each item. It gets one JSON
+    /// document on standard input: `prompt`, `kind`, `id` and `images`, each
+    /// with the `path` of a small picture and, for a video's frames, `at_s`.
+    /// It prints the description, as plain text or as JSON:
+    /// {"text": "…", "scenes": [{"start_s": 4, "end_s": 9, "text": "…"}]}.
+    #[command(verbatim_doc_comment)]
+    Describe(DescribeArgs),
+    /// Take in descriptions, speech or sounds made elsewhere, one JSON object
+    /// a line: `id` (or `archive` and `path` in it), `source` (seen, said or
+    /// heard), `text`, and if known `start_s`, `end_s`, `score`, `model`.
+    /// They replace what the index had from that source for the item, which
+    /// then counts as done for that pass.
+    Import(ImportArgs),
     /// The face labels in the index, with how many items each has.
     People,
     /// The albums in the index, with how many items each has.
@@ -144,7 +161,8 @@ pub struct FilterArgs {
     #[arg(long, value_name = "SECONDS", value_parser = seconds, help_heading = "Filters")]
     pub longer: Option<f64>,
 
-    /// Videos of at most this many seconds.
+    /// Videos of at most this many seconds. In `tps scan`, only with --again
+    /// too.
     #[arg(long, value_name = "SECONDS", value_parser = seconds, help_heading = "Filters")]
     pub shorter: Option<f64>,
 
@@ -354,4 +372,88 @@ fn seconds(typed: &str) -> Result<f64, String> {
         Ok(n) if n >= 0.0 && n.is_finite() => Ok(n),
         _ => Err("it is a number of seconds, 0 or more".into()),
     }
+}
+
+#[derive(Args, Debug)]
+pub struct DescribeArgs {
+    #[command(flatten)]
+    pub filter: FilterArgs,
+
+    /// The command to run for each item.
+    #[arg(long, value_name = "COMMAND")]
+    pub command: String,
+
+    /// The model's name, kept with what it says.
+    #[arg(long, value_name = "NAME")]
+    pub model: Option<String>,
+
+    /// A file with your own instructions for the model.
+    #[arg(long, value_name = "FILE")]
+    pub prompt_file: Option<PathBuf>,
+
+    /// Of photos of one moment, only the first (after `tps moments`).
+    #[arg(long)]
+    pub one_per_moment: bool,
+
+    /// Do at most this many items in this run; 0 for all.
+    #[arg(long, value_name = "N", default_value_t = 0, help_heading = "Limits")]
+    pub limit: usize,
+
+    /// How many commands to run at once. One, unless you say so: most models
+    /// take the whole machine.
+    #[arg(
+        long,
+        value_name = "N",
+        value_parser = clap::value_parser!(u16).range(1..=i64::from(MOST_AT_ONCE)),
+        default_value_t = 1,
+        help_heading = "Limits"
+    )]
+    pub jobs: u16,
+
+    /// Stop a command that takes longer than this.
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        value_parser = clap::value_parser!(u64).range(1..),
+        default_value_t = 300,
+        help_heading = "Limits"
+    )]
+    pub timeout: u64,
+
+    /// Stop the run after this many failures in a row. They are not held
+    /// against the items.
+    #[arg(
+        long,
+        value_name = "N",
+        value_parser = clap::value_parser!(u32).range(1..),
+        default_value_t = 5,
+        help_heading = "Limits"
+    )]
+    pub give_up: u32,
+
+    /// Also try again what failed before.
+    #[arg(long)]
+    pub retry_failed: bool,
+
+    /// Also describe again what is described already.
+    #[arg(long)]
+    pub again: bool,
+
+    /// Run nothing; say how many there are and show the first request.
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct ImportArgs {
+    /// The file, or `-` for standard input.
+    pub file: PathBuf,
+
+    /// Leave an item alone that has texts from the same source already.
+    #[arg(long)]
+    pub keep_existing: bool,
+
+    /// Change nothing; say what would be stored and replaced.
+    #[arg(long)]
+    pub dry_run: bool,
 }

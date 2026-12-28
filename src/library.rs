@@ -22,6 +22,7 @@ const STEPS: &[&str] = &[
     include_str!("schema/3-scan.sql"),
     include_str!("schema/4-moments.sql"),
     include_str!("schema/5-video.sql"),
+    include_str!("schema/6-describe.sql"),
 ];
 /// Rebuilding the items of a large library keeps others waiting this long.
 const PATIENCE: Duration = Duration::from_secs(300);
