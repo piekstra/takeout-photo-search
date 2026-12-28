@@ -9,7 +9,7 @@ Nothing leaves your machine unless you plug in a command that sends it.
 
 Unofficial; not affiliated with or endorsed by Google.
 
-**Status:** being built. Zips on disk can be indexed and searched;
+**Status:** being built. Zips on disk can be indexed, searched and read from;
 [docs/DESIGN.md](docs/DESIGN.md) has what comes next.
 
 ## Install
@@ -28,6 +28,8 @@ tps search --person Ann --kind video --newest
 tps events --from 2021 --min 20                # runs close in time and place
 tps people                                     # face labels; also: tps albums
 tps show 0a1b                                  # one item, by the start of its id
+tps get 0a1b -o ~/Desktop                      # its original
+tps search kite --ids | tps get - -o kites     # every original a search finds
 ```
 
 `index` reads each zip's directory and the small JSON files beside the photos,
@@ -47,6 +49,12 @@ In a search every word or quoted phrase must appear somewhere in what is known
 about a photo: its name, caption, albums, people and place. Words match by stem
 (`boats` finds `boat`), and `boat*` by how they start. `--place` takes towns, regions and countries, and for a
 town everything within `--within` km of it.
+
+`get` reads only the wanted file's bytes out of its zip, checks them against the
+zip's checksum, and never replaces a file that is there. With `--json` each item
+has its `id`, `path`, `bytes` and `new`, which is false when the same file was
+there already; what was not fetched is in `failed`, with a `code` and a
+`message`.
 
 The index is one SQLite file in `~/.local/share/takeout-photo-search`
 (`--library` or `TPS_LIBRARY` names another folder). `--json` works on every

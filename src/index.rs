@@ -105,7 +105,8 @@ pub fn run(
     }
     let mut forgotten = 0;
     if args.forget_missing {
-        forgotten = forget_missing(&library.db, &listed, quiet)?;
+        let named: HashSet<&str> = found.iter().map(|a| a.address.as_str()).collect();
+        forgotten = forget_missing(&library.db, &listed, &named, quiet)?;
     }
     resolve_if_stale(&library.db)?;
     let items: i64 = library
@@ -205,14 +206,14 @@ fn relocate(db: &Connection, from: &Archive, to: &Archive) -> Result<(), CliErro
 fn forget_missing(
     db: &Connection,
     listed: &HashSet<String>,
+    named: &HashSet<&str>,
     quiet: bool,
 ) -> Result<usize, CliError> {
     let tx = write(db)?;
     let mut forgotten = 0;
-    for a in known(&tx)?
-        .iter()
-        .filter(|a| !a.is_there() && a.folder().is_some_and(|f| listed.contains(f)))
-    {
+    for a in known(&tx)?.iter().filter(|a| {
+        !named.contains(a.address.as_str()) && a.folder().is_some_and(|f| listed.contains(f))
+    }) {
         if !quiet {
             eprintln!("forgotten: {}", a.address);
         }

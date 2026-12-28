@@ -274,17 +274,44 @@ fn zips_on_a_disk_that_is_not_connected_are_not_forgotten() {
 }
 
 #[test]
+fn a_zip_that_became_unreadable_is_not_a_missing_one() {
+    let e = Env::new();
+    two_zips(&e);
+    e.index();
+    fs::write(e.export().join("takeout-002.zip"), b"half of a download").unwrap();
+    let export = e.export();
+    let ran = e.tps(&[
+        "--json",
+        "index",
+        export.to_str().unwrap(),
+        "--forget-missing",
+    ]);
+    assert_eq!(ran.code, 1);
+    let report: serde_json::Value = serde_json::from_str(&ran.stdout).unwrap();
+    assert_eq!(
+        (&report["failed"], &report["forgotten"], &report["items"]),
+        (&1.into(), &0.into(), &2.into())
+    );
+}
+
+#[test]
 fn items_another_tps_derived_are_derived_again() {
     let e = Env::new();
     two_zips(&e);
     e.index();
-    let db = rusqlite::Connection::open(e.root.path().join("library/index.sqlite")).unwrap();
-    db.execute_batch(
-        "UPDATE items SET place = 'Elsewhere';
-         UPDATE settings SET value = '0' WHERE key = 'derived_with'",
-    )
-    .unwrap();
-    drop(db);
+    let by_another = || {
+        let db = rusqlite::Connection::open(e.root.path().join("library/index.sqlite")).unwrap();
+        db.execute_batch(
+            "UPDATE items SET place = 'Elsewhere';
+             UPDATE settings SET value = '0' WHERE key = 'derived_with'",
+        )
+        .unwrap();
+    };
+    by_another();
+    let quiet = e.tps(&["--quiet", "--json", "show", &id(PHOTO)]);
+    assert_eq!(quiet.json()["place"], "Reykjavík");
+    assert_eq!(quiet.stderr, "");
+    by_another();
     let ran = e.tps(&["--json", "show", &id(PHOTO)]);
     assert_eq!(ran.json()["place"], "Reykjavík");
     assert!(ran.stderr.contains("up to date"), "{}", ran.stderr);
