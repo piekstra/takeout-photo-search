@@ -66,6 +66,13 @@ it was.
 | `loud` | stretch of sound in a video | Start, end and the loudest level |
 | `done` | item and pass | When, with which model, and the error if it failed |
 
+An archive's address is a path, or `gdrive:<profile>/<folder id>/<file id>`. Its
+stamp is `<size>-<time changed>` on disk and `<size>-<md5>` in Drive. An archive
+is unchanged while address and stamp are the same. In Drive the file id and the
+stamp say so wherever the file is now; on disk a zip with the same name and stamp
+counts as moved once the old one is gone. After a refused sign-in Drive is not
+asked again in that run, no item is marked, and no archive is forgotten.
+
 `items` is derived. A sidecar that arrives in a later zip changes the photo in
 an earlier one, because matching always runs over everything read so far.
 

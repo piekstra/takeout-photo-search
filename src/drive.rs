@@ -19,8 +19,9 @@ const PROGRAM: &str = "gdrv";
 pub const SCHEME: &str = "gdrive:";
 /// For one question to gdrv. It gives up on Drive sooner by itself.
 const MOST_TIME: Duration = Duration::from_secs(300);
-/// How long a read may bring nothing.
-const MOST_SILENCE: Duration = Duration::from_secs(300);
+/// How long a read may bring nothing, in seconds, unless `SILENCE` says.
+const MOST_SILENCE_S: u64 = 300;
+const SILENCE: &str = "TPS_GDRV_SILENCE";
 /// Bytes between two members that are read and dropped: a request of its own
 /// costs more.
 const GAP: u64 = 1 << 20;
@@ -225,6 +226,10 @@ pub fn read_each(
     let (Some(stdin), Some(stdout), Some(mut stderr)) = (stdin, stdout, stderr) else {
         return Err(CliError::Other(format!("cannot talk to {PROGRAM}")));
     };
+    let most_silence_s = std::env::var(SILENCE)
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(MOST_SILENCE_S);
     let child = Mutex::new(child);
     let kill = || {
         let _ = child.lock().unwrap_or_else(PoisonError::into_inner).kill();
@@ -237,7 +242,7 @@ pub fn read_each(
         s.spawn(move || {
             while is_done.recv_timeout(Duration::from_secs(1)) == Err(RecvTimeoutError::Timeout) {
                 let waits: Option<Instant> = *since.lock().unwrap_or_else(PoisonError::into_inner);
-                if waits.is_some_and(|w| w.elapsed() > MOST_SILENCE) {
+                if waits.is_some_and(|w| w.elapsed().as_secs() >= most_silence_s) {
                     silent.store(true, Ordering::Relaxed);
                     kill();
                     return;
@@ -271,8 +276,7 @@ pub fn read_each(
         let status = status.map_err(|e| CliError::Other(format!("cannot run {PROGRAM}: {e}")))?;
         if silent.load(Ordering::Relaxed) {
             return Err(CliError::Upstream(format!(
-                "{PROGRAM} brought nothing for {} s",
-                MOST_SILENCE.as_secs()
+                "{PROGRAM} brought nothing for {most_silence_s} s"
             )));
         }
         match handed {

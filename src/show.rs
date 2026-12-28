@@ -8,6 +8,7 @@ use crate::index;
 use crate::library::{db_error, Library};
 use crate::listen;
 use crate::scan::{frame_path, small_path};
+use crate::source::Archive;
 use crate::texts::Pass;
 
 /// Set a field only when it has a value: the family omits unknown fields.
@@ -282,11 +283,13 @@ pub fn status(library: &Library, json: bool) -> Result<(), CliError> {
         );
         o.insert(format!("done_{}", pass.name()), json!(count(&sql)?));
     }
-    let missing = index::known(&library.db)?
-        .iter()
-        .filter(|a| !a.is_there())
-        .count();
+    // Those in Drive are not asked about: this must work without a network.
+    let (drive, disk): (Vec<_>, Vec<_>) = index::known(&library.db)?
+        .into_iter()
+        .partition(Archive::is_in_drive);
+    let missing = disk.iter().filter(|a| !a.is_there()).count();
     o.insert("archives_missing".into(), json!(missing));
+    o.insert("archives_in_drive".into(), json!(drive.len()));
     put(
         &mut o,
         "home_zone",

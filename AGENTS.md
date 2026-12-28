@@ -25,6 +25,8 @@ make verify     # fmt-check, clippy -D warnings, tests, smoke: what CI runs
 - **Nothing leaves the machine** unless the user configured the command or the
   destination that takes it. `tps` itself goes to the network only for
   `self-update` and `models get`, which fetch and send nothing of the library.
+  A zip in Google Drive is read by the user's `gdrv`; `search`, `show` and
+  `status` never ask it.
 - **Resumable.** Every pass commits each item as it finishes, and a second run
   does only what is left.
 - **Bounded disk.** Scratch files stay under the scratch limit and are removed

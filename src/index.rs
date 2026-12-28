@@ -70,7 +70,9 @@ pub fn run(
     let total = found.len();
     let mut warnings: Vec<Value> = Vec::new();
     let (mut read, mut unchanged) = (0, 0);
-    let mut refused = false;
+    // Why Drive could not be read, and how many zips that leaves.
+    let mut refused: Option<CliError> = None;
+    let mut not_reached = 0;
     for (i, archive) in found.iter().enumerate() {
         let same = |k: &Archive| k.address == archive.address && k.stamp == archive.stamp;
         if known.iter().any(same) {
@@ -82,7 +84,8 @@ pub fn run(
             unchanged += 1;
             continue;
         }
-        if refused && archive.is_in_drive() {
+        if refused.is_some() && archive.is_in_drive() {
+            not_reached += 1;
             continue;
         }
         // One damaged zip must not keep the others out. An error of the index
@@ -104,15 +107,20 @@ pub fn run(
                     );
                 }
             }
-            Err(e) => {
-                // Then no other zip in Drive can be read either.
-                refused |= e.is_auth();
+            // Then no other zip in Drive can be read either.
+            Err(e) if e.is_auth() => {
+                not_reached += 1;
                 warnings.push(json!({"archive": archive.name, "message": e.message()}));
+                refused = Some(e);
             }
+            Err(e) => warnings.push(json!({"archive": archive.name, "message": e.message()})),
         }
     }
     let mut forgotten = 0;
-    if args.forget_missing && !refused {
+    if args.forget_missing && refused.is_some() {
+        let message = "nothing is forgotten, since Google Drive could not be read";
+        warnings.push(json!({"archive": "--forget-missing", "message": message}));
+    } else if args.forget_missing {
         let named: HashSet<&str> = found.iter().map(|a| a.address.as_str()).collect();
         forgotten = forget_missing(&library.db, &listed, &named, quiet)?;
     }
@@ -130,17 +138,21 @@ pub fn run(
             );
         }
     }
-    let failed = total - read - unchanged;
+    let failed = total - read - unchanged - not_reached;
     let report = json!({
         "archives": total,
         "read": read,
         "unchanged": unchanged,
         "failed": failed,
+        "not_reached": not_reached,
         "forgotten": forgotten,
         "items": items,
         "warnings": warnings,
     });
-    if failed > 0 && read + unchanged == 0 {
+    if let (Some(e), 0) = (refused, read + unchanged + failed) {
+        return Err(e);
+    }
+    if failed > 0 && read + unchanged + not_reached == 0 {
         return Err(CliError::Other(format!(
             "none of the {total} zips could be read"
         )));
@@ -150,8 +162,11 @@ pub fn run(
             "{} photos and videos in the index; {} zips read, {} unchanged, {} failed",
             v["items"], v["read"], v["unchanged"], v["failed"]
         );
+        if not_reached > 0 {
+            println!("{not_reached} zips in Google Drive are left for the next run");
+        }
     });
-    Ok(Outcome::of(failed))
+    Ok(Outcome::of(failed + not_reached))
 }
 
 pub fn set(db: &Connection, key: &str, value: &str) -> Result<(), CliError> {

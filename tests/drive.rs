@@ -37,6 +37,10 @@ impl Drive {
             ("PATH", path.as_str()),
             ("FAKE_DRIVE", drive.to_str().unwrap()),
             ("FAKE_GDRV", mode),
+            (
+                "TPS_GDRV_SILENCE",
+                if mode == "hangs" { "1" } else { "300" },
+            ),
         ];
         self.0.tps_with(&env, args)
     }
@@ -188,8 +192,82 @@ fn a_zip_that_changed_in_drive_is_not_held_against_its_photos() {
     let zip = d.0.export().join("takeout-002.zip");
     let size = fs::metadata(&zip).unwrap().len();
     fs::write(&zip, vec![0; usize::try_from(size).unwrap()]).unwrap();
+    // Also when it was moved as well.
+    for mode in ["moved", ""] {
+        let report = d.run(mode, &["--json", "scan", "c.jpg"]).document();
+        assert_eq!(
+            (&report["zips_gone"], &report["failed"], &report["scanned"]),
+            (&json!(1), &json!(0), &json!(0)),
+            "{report}"
+        );
+    }
+    let failed = d.run("", &["--json", "status"]).json()["scan_failed"].clone();
+    assert_eq!(failed, 0);
+}
+
+#[test]
+fn a_zip_that_moved_in_drive_is_not_read_again() {
+    let d = Drive::new();
+    d.run("", &["--json", "index", FOLDER]).json();
+    d.calls();
+    // Found where it is now, and also without being told.
+    let report = d.run("moved", &["--json", "scan", "c.jpg"]).document();
+    assert_eq!(report["zips_gone"], 0, "{report}");
+    d.calls();
+    let args = ["--json", "index", "gdrive:me/FOLDER2"];
+    let report = d.run("moved", &args).json();
+    assert_eq!(
+        (&report["read"], &report["unchanged"]),
+        (&json!(0), &json!(2))
+    );
+    assert_eq!(report["items"], 4);
+    let calls = d.calls();
+    assert!(!calls.iter().any(|c| c.starts_with("cat")), "{calls:?}");
+}
+
+#[test]
+fn zips_that_are_not_reached_are_no_failures() {
+    let d = Drive::new();
+    let one = d.0.export().join("takeout-001.zip");
+    let ran = d.run("lapses", &["--json", "index", FOLDER]);
+    assert_eq!(ran.code, 3, "{}", ran.stdout);
+    let args = ["--json", "index", one.to_str().unwrap(), FOLDER];
+    let report = d
+        .run("lapses", &[&args[..], &["--forget-missing"]].concat())
+        .partial();
+    assert_eq!(
+        (&report["read"], &report["failed"], &report["not_reached"]),
+        (&json!(1), &json!(0), &json!(2)),
+        "{report}"
+    );
+    let said = report["warnings"].to_string();
+    assert!(said.contains("nothing is forgotten"), "{said}");
+}
+
+#[test]
+fn status_does_not_ask_drive() {
+    let d = Drive::new();
+    d.run("", &["--json", "index", FOLDER]).json();
+    d.calls();
+    let v = d.run("", &["--json", "status"]).json();
+    assert_eq!(
+        (&v["archives_in_drive"], &v["archives_missing"]),
+        (&json!(2), &json!(0))
+    );
+    assert!(d.calls().is_empty());
+}
+
+#[test]
+fn a_silent_gdrv_is_stopped() {
+    let d = Drive::new();
+    d.run("", &["--json", "index", FOLDER]).json();
+    let started = std::time::Instant::now();
+    let report = d.run("hangs", &["--json", "scan"]).document();
+    assert!(started.elapsed().as_secs() < 60);
+    let why = report["stopped"].as_str().unwrap();
+    assert!(why.contains("brought nothing for 1 s"), "{why}");
     let report = d.run("", &["--json", "scan"]).document();
-    assert_eq!(report["zips_gone"], 1, "{report}");
+    assert_eq!(report["left"], 0, "{report}");
 }
 
 #[test]
