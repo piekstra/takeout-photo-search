@@ -6,6 +6,8 @@ use std::path::Path;
 
 use crate::video::run;
 
+/// The bytes of a wav file before its samples, as `wav` writes it.
+pub const HEADER: u64 = 44;
 /// How finely loudness is looked at, in seconds.
 const STEP_S: f64 = 0.25;
 /// Quieter gaps shorter than this do not end a stretch of sound.
@@ -66,10 +68,27 @@ pub fn wav(from: &Path, to: &Path, rate: u32) -> Result<(), String> {
     run("ffmpeg", &args).map(|_| ())
 }
 
+/// A file as `wav` writes it, of some seconds without any sound.
+pub fn silence(rate: u32, seconds: u32) -> Vec<u8> {
+    let data = rate * seconds * 2;
+    let mut out = b"RIFF".to_vec();
+    out.extend((36 + data).to_le_bytes());
+    out.extend(b"WAVEfmt ");
+    out.extend(16u32.to_le_bytes());
+    // Plain samples, one channel.
+    out.extend([1u16, 1].iter().flat_map(|n| n.to_le_bytes()));
+    out.extend([rate, rate * 2].iter().flat_map(|n| n.to_le_bytes()));
+    out.extend([2u16, 16].iter().flat_map(|n| n.to_le_bytes()));
+    out.extend(b"data");
+    out.extend(data.to_le_bytes());
+    out.resize(out.len() + data as usize, 0);
+    out
+}
+
 /// The samples of a file that `wav` wrote.
 pub fn samples(wav: impl Read) -> Result<impl Iterator<Item = f32>, String> {
     let mut wav = BufReader::with_capacity(1 << 16, wav);
-    let mut header = [0; 44];
+    let mut header = [0; HEADER as usize];
     wav.read_exact(&mut header)
         .map_err(|e| format!("its sound is cut short: {e}"))?;
     if &header[36..40] != b"data" {
@@ -157,6 +176,14 @@ mod tests {
         assert_eq!(spans, [(1.0, 3.0), (6.0, 7.0)]);
         assert_eq!((found[0].peak_db, found[1].peak_db), (-6.0, -20.0));
         assert!(loud([].into_iter(), rate, -50.0).is_empty());
+    }
+
+    #[test]
+    fn silence_is_a_wav_without_a_sound() {
+        let bytes = silence(1000, 2);
+        let all: Vec<f32> = samples(&bytes[..]).unwrap().collect();
+        assert_eq!((bytes.len(), all.len()), (4_044, 2_000));
+        assert!(all.iter().all(|s| *s == 0.0));
     }
 
     #[test]

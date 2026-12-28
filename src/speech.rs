@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::sound;
 use crate::texts::Piece;
 use crate::tool;
 
@@ -31,12 +32,47 @@ pub struct Speech<'a> {
     pub least: f64,
 }
 
-/// What is said in each wav file. An error of the whole is the program's or
-/// the model's: nothing came of any of several files.
+/// What is said in each wav file, all in one folder. An error of the whole is
+/// the program's or the model's, and says nothing about the files.
 pub fn transcribe(
     files: &[PathBuf],
     with: &Speech,
 ) -> Result<Vec<Result<Vec<Piece>, String>>, String> {
+    let ran = hand_over(files, with);
+    let mut works = false;
+    let mut out = Vec::new();
+    for f in files {
+        let mut said = read(f, with, &ran);
+        // One bad file can take the ones after it along.
+        if said.is_err() && files.len() > 1 {
+            let ran = hand_over(std::slice::from_ref(f), with);
+            said = read(f, with, &ran);
+        }
+        if let (Err(why), false) = (&said, works) {
+            works = on_silence(f, with);
+            if !works {
+                return Err(why.clone());
+            }
+        }
+        out.push(said);
+    }
+    Ok(out)
+}
+
+/// Whether the program and the model work at all.
+fn on_silence(beside: &Path, with: &Speech) -> bool {
+    let silence = [beside.with_file_name("silence.wav")];
+    let bytes = sound::silence(RATE, 2);
+    let written = std::fs::write(&silence[0], bytes).is_ok();
+    let ran = hand_over(&silence, with);
+    written && ran.is_ok() && read(&silence[0], with, &ran).is_ok()
+}
+
+fn written_for(wav: &Path) -> PathBuf {
+    wav.with_extension("said.json")
+}
+
+fn hand_over(files: &[PathBuf], with: &Speech) -> Result<(), String> {
     let mut args: Vec<OsString> = vec!["-m".into(), with.model.into()];
     if let Some(m) = with.voice_model {
         args.extend(["--vad".into(), "-vm".into(), m.into()]);
@@ -52,26 +88,18 @@ pub fn transcribe(
             f.with_extension("said").into(),
         ]);
     }
-    let ran = tool::run(PROGRAM, &args, MOST_TIME).map(|_| ());
-    let out = |f: &PathBuf| f.with_extension("said.json");
-    if files.len() > 1 && !files.iter().any(|f| out(f).is_file()) {
-        ran.clone()?;
-    }
-    let said = files
-        .iter()
-        .map(|f| {
-            // One bad file must not take the others with it.
-            let bytes = std::fs::read(out(f)).map_err(|_| {
-                let why = ran.as_ref().err().cloned();
-                why.unwrap_or_else(|| format!("{PROGRAM} wrote nothing for it"))
-            })?;
-            // A word can be cut in the middle of a character.
-            let text = String::from_utf8_lossy(&bytes);
-            let v = serde_json::from_str(&text).map_err(|e| format!("{PROGRAM}: {e}"))?;
-            pieces(&v, with.least)
-        })
-        .collect();
-    Ok(said)
+    tool::run(PROGRAM, &args, MOST_TIME).map(|_| ())
+}
+
+fn read(wav: &Path, with: &Speech, ran: &Result<(), String>) -> Result<Vec<Piece>, String> {
+    let bytes = std::fs::read(written_for(wav)).map_err(|_| {
+        let why = ran.as_ref().err().cloned();
+        why.unwrap_or_else(|| format!("{PROGRAM} wrote nothing for it"))
+    })?;
+    // A word can be cut in the middle of a character.
+    let text = String::from_utf8_lossy(&bytes);
+    let v = serde_json::from_str(&text).map_err(|e| format!("{PROGRAM}: {e}"))?;
+    pieces(&v, with.least)
 }
 
 fn pieces(v: &Value, least: f64) -> Result<Vec<Piece>, String> {

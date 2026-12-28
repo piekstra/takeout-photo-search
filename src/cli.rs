@@ -171,7 +171,8 @@ pub struct FilterArgs {
     #[arg(long, value_name = "SECONDS", value_parser = seconds, help_heading = "Filters")]
     pub shorter: Option<f64>,
 
-    /// Videos with any sound in them. Known after `tps listen`.
+    /// Videos with any sound in them. None before `tps listen`, which itself
+    /// takes it only with --again.
     #[arg(long, help_heading = "Filters")]
     pub with_sound: bool,
 
@@ -496,6 +497,7 @@ pub struct ListenArgs {
     #[arg(
         long,
         value_name = "SCORE",
+        value_parser = share,
         default_value_t = 0.4,
         help_heading = "Speech"
     )]
@@ -505,6 +507,7 @@ pub struct ListenArgs {
     #[arg(
         long,
         value_name = "DB",
+        value_parser = decibels,
         default_value_t = -50.0,
         allow_hyphen_values = true
     )]
@@ -532,7 +535,7 @@ pub struct AudioArgs {
     /// id stands for its video.
     pub id: String,
 
-    /// Where in the video to start: 1:20, or 80.5 seconds.
+    /// Where in the video to start, not a date: 1:20, or 80.5 seconds.
     #[arg(long, value_name = "TIME")]
     pub from: Option<String>,
 
@@ -563,5 +566,20 @@ impl SoundFormat {
             SoundFormat::Flac => "flac",
             SoundFormat::Wav => "wav",
         }
+    }
+}
+
+/// A number from 0 to 1.
+fn share(typed: &str) -> Result<f64, String> {
+    match typed.parse() {
+        Ok(n) if (0.0..=1.0).contains(&n) => Ok(n),
+        _ => Err("it is a number from 0 to 1".into()),
+    }
+}
+
+fn decibels(typed: &str) -> Result<f64, String> {
+    match typed.parse() {
+        Ok(n) if (-200.0..=0.0).contains(&n) => Ok(n),
+        _ => Err("it is a number from -200 to 0".into()),
     }
 }

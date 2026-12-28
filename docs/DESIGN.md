@@ -42,7 +42,7 @@ in 100,000. CRC-32 is not a defence against files made to collide.
 | `tps index` | Each zip's directory and the JSON sidecars | Time, place, people, albums, descriptions, offsets. Minutes, for a library of any size |
 | `tps scan` | The photos and videos themselves | Size in pixels, camera, perceptual hash, small copies, video facts, contact sheets. Hours for a large library; can be limited to what a search finds |
 
-Later passes (`describe`, `transcribe`, `sounds`) work on what `scan` kept or
+Later passes (`describe`, `listen`) work on what `scan` kept or
 fetch what they need, and take the same filters as `search`. Every pass records
 each item as it finishes, so it can be stopped at any time and carries on where
 it was.

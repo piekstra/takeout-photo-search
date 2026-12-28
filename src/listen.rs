@@ -13,7 +13,7 @@ use serde_json::json;
 use crate::cli::{AudioArgs, ListenArgs};
 use crate::fetch::{batches, unpack_into, Aside, Scratch, Unread};
 use crate::filter::Filter;
-use crate::get::{locate, name_without_replacing};
+use crate::get::{locate, name_without_replacing, plain_name};
 use crate::library::{db_error, write, Library};
 use crate::scan::{each_in_parallel, pending, short_of_space, Pending};
 use crate::show;
@@ -63,6 +63,13 @@ pub fn run(
             "speech needs {} from whisper.cpp, which is not installed",
             speech::PROGRAM
         )));
+    }
+    if args.filter.with_sound && !args.again {
+        return Err(CliError::Usage(
+            "where there is sound is known once a video is listened to: --with-sound works here \
+             only with --again"
+                .into(),
+        ));
     }
     let filter = Filter::new(&args.filter)?;
     if !quiet {
@@ -138,12 +145,19 @@ pub fn run(
                             eprintln!("{}: {e}", l.item);
                         }
                         texts::mark(&tx, Pass::Listen, &l.item, None, Some(&e))?;
+                        // Or it would be tried in every run for its speech.
+                        if speech.is_some() {
+                            texts::mark(&tx, Pass::Transcribe, &l.item, None, Some(&e))?;
+                        }
                     }
                 }
                 tx.commit().map_err(db_error)
             },
         )?;
+        // Those that a program that does not work leaves to be done.
+        let mut waiting = 0;
         if let Some(speech) = &speech {
+            waiting = to_transcribe.len();
             let model = file_name(speech.model);
             for group in to_transcribe.chunks(speech::GROUP) {
                 let files: Vec<PathBuf> = group.iter().map(|(_, f)| f.clone()).collect();
@@ -155,6 +169,7 @@ pub fn run(
                         break;
                     }
                 };
+                waiting -= group.len();
                 let tx = write(db)?;
                 for ((item, _), result) in group.iter().zip(said) {
                     match &result {
@@ -172,7 +187,7 @@ pub fn run(
             }
         }
         scratch.clear()?;
-        done += work.len();
+        done += work.len() - waiting;
         if stopped.is_some() {
             break;
         }
@@ -225,8 +240,14 @@ fn hear(path: &Path, floor: f64, speech: bool) -> Result<Heard, String> {
     }
     let wav = path.with_extension("wav");
     sound::wav(path, &wav, speech::RATE)?;
-    let samples = sound::samples(File::open(&wav).map_err(|e| e.to_string())?)?;
+    let file = File::open(&wav).map_err(|e| e.to_string())?;
+    let bytes = file.metadata().map_err(|e| e.to_string())?.len();
+    let mut read = 0;
+    let samples = sound::samples(file)?.inspect(|_| read += 1);
     let loud = sound::loud(samples, speech::RATE, floor);
+    if read < (bytes - sound::HEADER) / 2 {
+        return Err("its sound could not be read to the end".into());
+    }
     if loud.is_empty() || !speech {
         let _ = std::fs::remove_file(&wav);
         return Ok(Heard { loud, wav: None });
@@ -287,7 +308,7 @@ pub fn audio(library: &Library, args: &AudioArgs, json: bool) -> Result<(), CliE
         .ok_or_else(|| CliError::NotFound(format!("the zip of {id} is not there any more")))?;
 
     let failed = |e: String| CliError::Other(format!("{id}: {e}"));
-    let stem = crate::names::split(&from.name).0;
+    let stem = crate::names::split(plain_name(from)).0;
     let part = match (&args.from, &args.to) {
         (None, None) => String::new(),
         (a, b) => {

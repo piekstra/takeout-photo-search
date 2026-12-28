@@ -87,35 +87,49 @@ fn whisper(e: &Env, script: &str) -> String {
     format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())
 }
 
+/// Answers `--help`, notes how it was called, and does `what` for the name of
+/// each output.
+#[cfg(unix)]
+fn answering(e: &Env, what: &str) -> String {
+    let calls = e.root.path().join("calls");
+    whisper(
+        e,
+        &format!(
+            "[ \"$1\" = --help ] && exit
+             echo \"$@\" >> '{}'
+             while [ $# -gt 0 ]; do [ \"$1\" = -of ] && {{ {what}; }}; shift; done; true",
+            calls.display()
+        ),
+    )
+}
+
+#[cfg(unix)]
+fn model(e: &Env, name: &str) -> String {
+    let model = e.root.path().join(name);
+    fs::write(&model, "").unwrap();
+    model.to_str().unwrap().to_string()
+}
+
+#[cfg(unix)]
+fn copies_fixture() -> String {
+    format!(
+        "cp '{}/tests/fixtures/whisper-full.json' \"$2.json\"",
+        env!("CARGO_MANIFEST_DIR")
+    )
+}
+
 #[cfg(unix)]
 #[test]
 fn what_is_said_is_found_with_its_time() {
     let e = env();
-    let said = format!(
-        "{}/tests/fixtures/whisper-full.json",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let writes = |what: &str| {
-        whisper(
-            &e,
-            &format!("while [ $# -gt 0 ]; do [ \"$1\" = -of ] && {what} \"$2.json\"; shift; done"),
-        )
+    let model_file = model(&e, "ggml-invented.bin");
+    let voice = model(&e, "voice.bin");
+    let path = answering(&e, &copies_fixture());
+    let listen = |more: &[&str]| {
+        let args = ["--json", "listen", "--speech-model", &model_file];
+        e.tps_with(&[("PATH", &path)], &[&args[..], more].concat())
     };
-    let model = e.root.path().join("ggml-invented.bin");
-    fs::write(&model, "").unwrap();
-    let model = model.to_str().unwrap();
-    let listen = |path: &str, more: &[&str]| {
-        let args = ["--json", "listen", "--speech-model", model];
-        e.tps_with(&[("PATH", path)], &[&args[..], more].concat())
-    };
-    // One that breaks, and one whose output is of another shape.
-    let path = whisper(&e, "[ \"$1\" = --help ]");
-    assert_eq!(listen(&path, &[]).partial()["failed"], 1);
-    assert_eq!(listen(&path, &[]).json()["listened"], 0);
-    let path = writes("echo '{}' >");
-    assert_eq!(listen(&path, &["--retry-failed"]).partial()["failed"], 1);
-    let path = writes(&format!("cp '{said}'"));
-    let v = listen(&path, &["--retry-failed"]).json();
+    let v = listen(&[]).json();
     assert_eq!((&v["with_speech"], &v["failed"]), (&1.into(), &0.into()));
     let v = e
         .tps(&["--json", "search", "--said", "mind the step"])
@@ -128,7 +142,81 @@ fn what_is_said_is_found_with_its_time() {
     );
     let v = e.tps(&["--json", "show", &id(&e, "tone")]).json();
     assert_eq!(v["said"][0]["model"], "ggml-invented.bin");
+
+    let sure = ["--again", "--speech-score", "0.95", "--language", "nl"];
+    let v = listen(&[&sure[..], &["--voice-model", &voice]].concat()).json();
+    assert_eq!(v["with_speech"], 0);
+    let calls = fs::read_to_string(e.root.path().join("calls")).unwrap();
+    let calls: Vec<&str> = calls.lines().collect();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    let start = |more: &str| format!("-m {model_file}{more} -np -ojf -f ");
+    assert!(calls[0].starts_with(&start(" -l auto")), "{}", calls[0]);
+    let with_voice = start(&format!(" --vad -vm {voice} -l nl"));
+    assert!(calls[1].starts_with(&with_voice), "{}", calls[1]);
+
     assert_eq!(e.tps(&["listen", "--speech-model", "/no/such"]).code, 2);
+    for wrong in ["--speech-score=nan", "--floor=nan", "--with-sound"] {
+        assert_eq!(e.tps(&["listen", wrong]).code, 2, "{wrong}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_that_does_not_work_is_not_held_against_the_videos() {
+    // One video with sound, which is the harder case to tell, and two.
+    for two in [false, true] {
+        let e = env();
+        if two {
+            let mut other = video(true);
+            other.extend([0; 8]);
+            e.zip("takeout-002.zip", &[(format!("{YEAR}/other.mp4"), other)]);
+            e.index();
+        }
+        let videos = 1 + usize::from(two);
+        let model = model(&e, "ggml-invented.bin");
+        let listen = |path: &str| {
+            let args = ["--json", "listen", "--speech-model", &model];
+            e.tps_with(&[("PATH", path)], &args)
+        };
+        // One that ends at once, and one that writes something else.
+        for broken in ["exit 3", "echo '{}' > \"$2.json\""] {
+            let v = listen(&answering(&e, broken)).partial();
+            assert!(v["stopped"].is_string(), "{v}");
+            assert_eq!((&v["failed"], &v["left"]), (&0.into(), &videos.into()));
+        }
+        let v = listen(&answering(&e, &copies_fixture())).json();
+        assert_eq!((&v["with_speech"], &v["left"]), (&videos.into(), &0.into()));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_video_that_breaks_the_program_fails_alone() {
+    let e = env();
+    let mut other = video(true);
+    other.extend([0; 8]);
+    let both = [
+        (format!("{YEAR}/other.mp4"), other),
+        (format!("{YEAR}/broken.mp4"), b"no video".to_vec()),
+    ];
+    e.zip("takeout-002.zip", &both);
+    e.index();
+    let bad = id(&e, "tone");
+    let model = model(&e, "ggml-invented.bin");
+    let what = format!(
+        "case \"$2\" in *{bad}*) exit 3;; esac; {}",
+        copies_fixture()
+    );
+    let path = answering(&e, &what);
+    let listen = || {
+        let args = ["--json", "listen", "--speech-model", &model];
+        e.tps_with(&[("PATH", &path)], &args)
+    };
+    let v = listen().partial();
+    assert_eq!((&v["failed"], &v["with_speech"]), (&2.into(), &1.into()));
+    assert_eq!(v["left"], 0);
+    // Neither is tried again unasked.
+    assert_eq!(listen().json()["listened"], 0);
 }
 
 #[test]

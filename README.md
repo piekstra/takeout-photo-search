@@ -99,7 +99,9 @@ leave your machine**; `tps` itself sends nothing. `--dry-run` shows a request.
 [whisper.cpp](https://github.com/ggml-org/whisper.cpp)'s `whisper-cli`
 (`brew install whisper-cpp`) and a
 [model](https://huggingface.co/ggerganov/whisper.cpp) you download. `audio`
-takes the sound out of one video. Both need `ffmpeg` and `ffprobe`.
+takes the sound out of one video. Both need `ffmpeg` and `ffprobe`. `show` then
+lists the stretches of `sound` and what is `said`, and `status` counts the videos
+listened to.
 
 `import` takes in descriptions you already have, as lines of JSON. An item's
 lines replace what the index had for it from the same `source`, and
