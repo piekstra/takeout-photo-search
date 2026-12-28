@@ -1,6 +1,6 @@
 [package]
 name = "takeout-photo-search"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.89"
 description = "Turn a Google Photos Takeout export, on disk or in Google Drive, into a local searchable index of photos and videos. Unofficial; not affiliated with Google."

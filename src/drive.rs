@@ -288,6 +288,11 @@ fn read_now(
     let address = of_file(&archive.address)
         .ok_or_else(|| CliError::Other(format!("{} is no address in Drive", archive.address)))?;
     let requests = requests(spans);
+    // gdrv refuses to be asked for nothing, as of a zip that holds only the
+    // export's own index page.
+    if requests.is_empty() {
+        return hand_out(&mut io::empty(), spans, &requests, each).map(|_| ());
+    }
     let lines: String = requests
         .iter()
         .map(|r| format!("{}-{}\n", r.start, r.end - 1))

@@ -226,6 +226,24 @@ fn a_zip_that_moved_in_drive_is_not_read_again() {
 }
 
 #[test]
+fn a_zip_without_photos_is_read_like_any_other() {
+    let d = Drive::new();
+    let page = (
+        "Takeout/archive_browser.html".to_string(),
+        b"<html>".to_vec(),
+    );
+    d.0.zip("takeout-003.zip", &[page]);
+    let report = d.run("", &["--json", "index", FOLDER]).json();
+    assert_eq!(
+        (&report["read"], &report["failed"]),
+        (&json!(3), &json!(0)),
+        "{report}"
+    );
+    let again = d.run("", &["--json", "index", FOLDER]).json();
+    assert_eq!(again["unchanged"], 3, "{again}");
+}
+
+#[test]
 fn zips_that_are_not_reached_are_no_failures() {
     let d = Drive::new();
     let one = d.0.export().join("takeout-001.zip");

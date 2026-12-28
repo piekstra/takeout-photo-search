@@ -42,6 +42,8 @@ address = args[2] if command == "cp" else args[1]
 ranges = sys.stdin.read().split() if "--ranges-from" in args else []
 with open(os.path.join(drive, "calls"), "a") as calls:
     calls.write(" ".join([command, address, *ranges]) + "\n")
+if "--ranges-from" in args and not ranges:
+    fail(2, "--ranges-from - holds no ranges")
 if mode == "down" and command == "cat":
     fail(5, "Drive did not answer")
 if mode == "signed-out" or (mode == "lapses" and command == "cat"):

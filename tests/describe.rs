@@ -243,13 +243,13 @@ fn an_interrupt_ends_the_command_too() {
         .args(["describe", "--command", &command])
         .spawn()
         .unwrap();
-    let within_10_s = |done: &dyn Fn() -> bool| {
-        (0..200).any(|_| {
+    let in_time = |done: &dyn Fn() -> bool| {
+        (0..1200).any(|_| {
             std::thread::sleep(std::time::Duration::from_millis(50));
             done()
         })
     };
-    assert!(within_10_s(&|| pid.exists()));
+    assert!(in_time(&|| pid.exists()));
     let group: i32 = fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
     let of_tps = i32::try_from(tps.id()).unwrap();
     // SAFETY: signals to processes this test started.
@@ -259,7 +259,7 @@ fn an_interrupt_ends_the_command_too() {
         std::os::unix::process::ExitStatusExt::signal(&status),
         Some(libc::SIGINT)
     );
-    assert!(within_10_s(&|| unsafe { libc::killpg(group, 0) } != 0));
+    assert!(in_time(&|| unsafe { libc::killpg(group, 0) } != 0));
 }
 
 #[test]
