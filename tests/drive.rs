@@ -262,6 +262,9 @@ fn a_drive_that_is_down_is_not_asked_for_ever() {
         "{report}"
     );
     assert_eq!(reads(), 2);
+    // Drive answers, however badly: every zip is tried.
+    d.run("cut", &["--json", "scan"]).document();
+    assert_eq!(reads(), 4);
 }
 
 #[test]

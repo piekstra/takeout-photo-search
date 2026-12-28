@@ -97,6 +97,51 @@ fn kept_sound_is_listened_to_without_the_video() {
     );
 }
 
+#[test]
+fn damaged_kept_sound_is_read_from_the_video() {
+    let e = env();
+    e.tps(&["--json", "scan", "--keep-sound"]).json();
+    let tone = id(&e, "tone");
+    let kept = e.root.path().join("library/sound").join(&tone[..2]);
+    fs::write(kept.join(format!("{tone}.m4a")), "").unwrap();
+    let v = e.tps(&["--json", "listen"]).json();
+    assert_eq!(
+        (&v["listened"], &v["with_sound"], &v["left"]),
+        (&2.into(), &1.into(), &0.into()),
+        "{v}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_video_is_scanned_also_when_its_sound_cannot_be_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = env();
+    // An ffmpeg that makes no AAC.
+    let bin = e.root.path().join("no-aac");
+    fs::create_dir(&bin).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let real = std::env::split_paths(&path)
+        .map(|p| p.join("ffmpeg"))
+        .find(|p| p.is_file())
+        .unwrap();
+    let text = format!(
+        "#!/bin/sh\ncase \"$*\" in *' aac '*) echo 'no aac' >&2; exit 1;; esac\nexec '{}' \"$@\"\n",
+        real.display()
+    );
+    fs::write(bin.join("ffmpeg"), text).unwrap();
+    fs::set_permissions(bin.join("ffmpeg"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{path}", bin.display());
+    let v = e
+        .tps_with(&[("PATH", &path)], &["--json", "scan", "--keep-sound"])
+        .json();
+    assert_eq!(
+        (&v["scanned"], &v["failed"], &v["sounds_not_kept"]),
+        (&2.into(), &0.into(), &1.into()),
+        "{v}"
+    );
+}
+
 /// A stand-in for whisper.cpp's program, so that the test needs no model; the
 /// PATH that finds it.
 #[cfg(unix)]

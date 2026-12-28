@@ -103,6 +103,9 @@ struct Facts {
     look: Option<u64>,
     video: Option<Probe>,
     frames: Vec<(i64, &'static str)>,
+    /// Why its sound is not kept, though that was asked. `listen` then reads
+    /// the video.
+    sound_lost: Option<String>,
 }
 
 pub fn run(
@@ -170,7 +173,7 @@ pub fn run(
     let scratch = Scratch::new(library)?;
     let folder = library.folder.as_path();
     let total = wanted.len();
-    let (mut scanned, mut failed) = (0, 0);
+    let (mut scanned, mut failed, mut sounds_lost) = (0, 0, 0);
     let mut told = Instant::now();
     let mut stopped = None;
     let mut unread = Unread::default();
@@ -196,6 +199,12 @@ pub fn run(
                 let result = match result.map_err(|e| e.or_full(folder)) {
                     Ok(facts) => {
                         scanned += 1;
+                        if let Some(why) = &facts.sound_lost {
+                            sounds_lost += 1;
+                            if !quiet {
+                                eprintln!("{}: its sound is not kept: {why}", l.item);
+                            }
+                        }
                         Ok(facts)
                     }
                     Err(Fault::Item(why)) => {
@@ -242,6 +251,9 @@ pub fn run(
         "left": all - gone - scanned - failed,
         "zips_gone": gone,
     });
+    if args.keep_sound {
+        report["sounds_not_kept"] = json!(sounds_lost);
+    }
     if left_out > 0 {
         report["videos_left_out"] = json!(left_out);
     }
@@ -419,12 +431,6 @@ fn facts_of_video(
         write_whole(&to, &bytes)
             .map_err(|e| Fault::Here(format!("cannot write {}: {e}", to.display())))
     };
-    if args.keep_sound && probe.audio_codec.is_some() {
-        let made = path.with_extension("sound.m4a");
-        sound::keep(path, &made)?;
-        let bytes = fs::read(&made).map_err(|e| e.to_string())?;
-        written(sound_path(library, &l.item), bytes)?;
-    }
     let new = new_frames(library, &l.item);
     // What a run that was killed left.
     if new.exists() {
@@ -452,11 +458,23 @@ fn facts_of_video(
         let jpeg = picture::small(&sheet, args.small)?;
         written(small_path(library, &l.item), jpeg)?;
     }
+    let mut sound_lost = None;
+    if args.keep_sound && probe.audio_codec.is_some() {
+        let made = path.with_extension("sound.m4a");
+        let kept = sound::keep(path, &made)
+            .and_then(|()| fs::read(&made).map_err(|e| format!("its sound: {e}")));
+        let _ = fs::remove_file(&made);
+        match kept {
+            Ok(bytes) => written(sound_path(library, &l.item), bytes)?,
+            Err(why) => sound_lost = Some(why),
+        }
+    }
     Ok(Facts {
         camera: probe.camera.clone(),
         size: Some((probe.width, probe.height)),
         look,
         video: Some(probe),
+        sound_lost,
         frames: match args.frame_size {
             0 => Vec::new(),
             _ => frames.iter().map(|f| (f.at_ms, f.why)).collect(),

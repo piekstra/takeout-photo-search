@@ -64,7 +64,8 @@ is then 1. Zips moved to another folder are recognized and not read again.
 
 When the sign-in to Google Drive lapses during a run, or Drive does not answer
 twice in a row, nothing more is asked of Drive. `index` still reads the zips on
-disk, counts the others as `not_reached` for the next run, and forgets nothing;
+disk, counts the others as `not_reached` for the next run, and forgets nothing
+(`forget_skipped`);
 `get` gives what it could not fetch the code `sign_in` or `zip_unreadable`. A
 read that brings nothing ends after five minutes (`TPS_GDRV_SILENCE` is that
 time in seconds). `search`, `show` and `status` never ask Drive: `status` counts
@@ -124,7 +125,8 @@ counts the videos listened to.
 
 `listen` reads each video. When that is slow, as from Google Drive, let `scan
 --keep-sound` put the sound aside (about 30 MB for an hour of video): `listen`
-then uses that.
+then uses that. Videos that are scanned already need `--again` for it. One whose
+sound cannot be kept is scanned all the same, and `sounds_not_kept` counts it.
 
 With `--kinds`, `listen` names kinds of sound in pieces of five seconds, and with
 `--species` also birds and other animals by their calls. Each has a score from 0
@@ -140,7 +142,8 @@ texts would be replaced, and `--keep-existing` replaces none.
 
 The library is a folder, `~/.local/share/takeout-photo-search` unless
 `--library` or `TPS_LIBRARY` names another: the index, which is one SQLite file,
-the small copies in `small/` and the frames of videos in `frames/`. Only one
+the small copies in `small/`, the frames of videos in `frames/` and, with
+`--keep-sound`, their sound in `sound/`, which `listen` can do without. Only one
 `index` and one other pass run on a library at a time; reading it is always
 possible. `--json` works on every command.
 

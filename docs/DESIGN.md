@@ -73,6 +73,11 @@ stamp say so wherever the file is now; on disk a zip with the same name and stam
 counts as moved once the old one is gone. After a refused sign-in, or two
 questions in a row without an answer, Drive is not asked again in that run, no item is marked, and no archive is forgotten.
 
+Beside the index, a library has the files `small/` (small copies), `frames/`,
+`models/` and, after `scan --keep-sound`, `sound/`: the sound of each video, which
+is as private as the video. `listen` uses it in place of the video, and reads the
+video when it is missing or damaged, so it can be deleted.
+
 `items` is derived. A sidecar that arrives in a later zip changes the photo in
 an earlier one, because matching always runs over everything read so far.
 

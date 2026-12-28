@@ -131,7 +131,8 @@ pub fn same_file(a: &str, b: &str) -> bool {
 /// dialog of the system each time, so nothing more is asked in this run.
 static REFUSED: OnceLock<String> = OnceLock::new();
 /// After so many questions in a row that Drive did not answer, no more are
-/// asked either: each can take minutes.
+/// asked either: each can take minutes. A read that broke off after it brought
+/// something is an answer.
 const MOST_UNANSWERED: u32 = 2;
 static UNANSWERED: AtomicU32 = AtomicU32::new(0);
 
@@ -231,13 +232,19 @@ pub fn read_each(
     spans: &[Span],
     each: &mut dyn FnMut(usize, &mut dyn Read) -> Result<(), CliError>,
 ) -> Result<(), CliError> {
-    asking(|| read_now(archive, spans, each))
+    let brought = AtomicBool::new(false);
+    let result = asking(|| read_now(archive, spans, each, &brought));
+    if brought.into_inner() {
+        UNANSWERED.store(0, Ordering::Relaxed);
+    }
+    result
 }
 
 fn read_now(
     archive: &Archive,
     spans: &[Span],
     each: &mut dyn FnMut(usize, &mut dyn Read) -> Result<(), CliError>,
+    brought: &AtomicBool,
 ) -> Result<(), CliError> {
     let address = of_file(&archive.address)
         .ok_or_else(|| CliError::Other(format!("{} is no address in Drive", archive.address)))?;
@@ -283,6 +290,7 @@ fn read_now(
         let mut stdout = Waiting {
             from: stdout,
             since,
+            brought,
         };
         // An error of this means gdrv ended; its exit code says why.
         tool::feed(stdin, lines.into_bytes());
@@ -306,6 +314,7 @@ fn read_now(
         let said = said.join().unwrap_or_default();
         let status = status.map_err(|e| CliError::Other(format!("cannot run {PROGRAM}: {e}")))?;
         if silent.load(Ordering::Relaxed) {
+            brought.store(false, Ordering::Relaxed);
             return Err(CliError::Upstream(format!(
                 "{PROGRAM} brought nothing for {most_silence_s} s"
             )));
@@ -339,6 +348,8 @@ fn ends_by_itself(child: &Mutex<Child>) -> bool {
 struct Waiting<'a, R> {
     from: R,
     since: &'a Mutex<Option<Instant>>,
+    /// Whether anything came.
+    brought: &'a AtomicBool,
 }
 
 impl<R: Read> Read for Waiting<'_, R> {
@@ -347,6 +358,9 @@ impl<R: Read> Read for Waiting<'_, R> {
         set(Some(Instant::now()));
         let n = self.from.read(to);
         set(None);
+        if matches!(n, Ok(n) if n > 0) {
+            self.brought.store(true, Ordering::Relaxed);
+        }
         n
     }
 }

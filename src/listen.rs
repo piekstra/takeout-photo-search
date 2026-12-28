@@ -1,7 +1,7 @@
 //! `tps listen`: where videos have sound, what is said, what is heard; and
 //! `tps audio`, which takes the sound out.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -149,9 +149,16 @@ pub fn run(
     let folder = library.folder.as_path();
     let is_kept = |l: &Located| sound_path(folder, &l.item).is_file();
     let (kept, others): (Vec<_>, Vec<_>) = wanted.into_iter().partition(is_kept);
-    let kept = kept.chunks(MOST_IN_BATCH).map(|b| (true, b.to_vec()));
-    let others = batches(others, args.pass.scratch_bytes(), MOST_IN_BATCH);
-    for (kept, batch) in kept.chain(others.into_iter().map(|b| (false, b))) {
+    let from_zips = |wanted: Vec<Located>| {
+        let batches = batches(wanted, args.pass.scratch_bytes(), MOST_IN_BATCH);
+        batches.into_iter().map(|b| (false, b))
+    };
+    let mut queue: VecDeque<(bool, Vec<Located>)> = kept
+        .chunks(MOST_IN_BATCH)
+        .map(|b| (true, b.to_vec()))
+        .chain(from_zips(others))
+        .collect();
+    while let Some((kept, batch)) = queue.pop_front() {
         if !kept && unread.skips(&batch) {
             continue;
         }
@@ -168,6 +175,8 @@ pub fn run(
         unread.note(&batch, &fetched);
         let work: Vec<_> = batch.iter().zip(&fetched.files).collect();
         let mut to_hear: Vec<ToHear> = Vec::new();
+        // Kept sound that is damaged: the video still has it.
+        let mut again: Vec<Located> = Vec::new();
         each_in_parallel(
             &work,
             args.pass.jobs(),
@@ -176,6 +185,10 @@ pub fn run(
                 hear(path, args.floor, models_wanted)
             },
             |(l, path), result| {
+                if kept && result.is_err() {
+                    again.push((*l).clone());
+                    return Ok(());
+                }
                 let tx = write(db)?;
                 let needed = needed(&tx, &l.item)?;
                 match result {
@@ -284,7 +297,8 @@ pub fn run(
             }
         }
         scratch.clear()?;
-        done += work.len() - waiting;
+        done += work.len() - waiting - again.len();
+        queue.extend(from_zips(again));
         if stopped.is_some() {
             break;
         }
