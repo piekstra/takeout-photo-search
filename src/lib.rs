@@ -2,21 +2,25 @@
 //! `docs/DESIGN.md` has the decisions behind it.
 
 pub mod cli;
+mod describe;
 mod events;
 mod fetch;
 mod filter;
 mod get;
+mod import;
 mod index;
 mod library;
 mod moments;
 mod names;
 mod picture;
 mod place;
+mod plug;
 mod scan;
 mod search;
 mod show;
 mod source;
 mod standard;
+mod texts;
 mod times;
 mod tool;
 mod video;
@@ -70,6 +74,11 @@ pub fn run(cli: &Cli) -> Result<Outcome, CliError> {
             let library = Library::open_to_change(&folder()?)?;
             return scan::run(&library, args, json, cli.common.quiet);
         }
+        Command::Describe(args) => {
+            let library = Library::open_to_change(&folder()?)?;
+            return describe::run(&library, args, json, cli.common.quiet);
+        }
+        Command::Import(args) => import::run(&Library::open_to_change(&folder()?)?, args, json),
         Command::Moments(args) => moments::run(&Library::open_to_change(&folder()?)?, args, json),
         Command::People => search::labels(&Library::open(&folder()?)?, Label::Person, json),
         Command::Albums => search::labels(&Library::open(&folder()?)?, Label::Album, json),

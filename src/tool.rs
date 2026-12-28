@@ -1,8 +1,8 @@
 //! Running the programs that read what `tps` cannot read itself.
 
 use std::ffi::OsStr;
-use std::io::Read;
-use std::process::{Command, Stdio};
+use std::io::{Read, Write};
+use std::process::{ChildStdin, Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// What a program printed. One that takes longer than `most` is stopped: a
@@ -52,6 +52,31 @@ pub fn run<S: AsRef<OsStr>>(program: &str, args: &[S], most: Duration) -> Result
         let why = said.lines().rfind(|l| !l.trim().is_empty());
         Err(format!("{program}: {}", why.unwrap_or("it failed")))
     })
+}
+
+/// Write a program's input from a thread of its own. A program may end without
+/// reading it: that is an error here, and not the signal that ends `tps` when
+/// its own output is closed.
+pub fn feed(mut to: ChildStdin, input: Vec<u8>) {
+    std::thread::spawn(move || {
+        // A Mac sends the signal to the process, others to the thread.
+        #[cfg(target_vendor = "apple")]
+        // SAFETY: it sets a flag of a file this function owns.
+        unsafe {
+            use std::os::fd::AsRawFd;
+            libc::fcntl(to.as_raw_fd(), libc::F_SETNOSIGPIPE, 1);
+        }
+        #[cfg(all(unix, not(target_vendor = "apple")))]
+        // SAFETY: the set is filled before it is used, and only this thread's
+        // signals are changed, which ends right after.
+        unsafe {
+            let mut pipe = std::mem::zeroed();
+            libc::sigemptyset(&mut pipe);
+            libc::sigaddset(&mut pipe, libc::SIGPIPE);
+            libc::pthread_sigmask(libc::SIG_BLOCK, &pipe, std::ptr::null_mut());
+        }
+        let _ = to.write_all(&input);
+    });
 }
 
 #[cfg(all(test, unix))]

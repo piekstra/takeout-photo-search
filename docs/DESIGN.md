@@ -63,6 +63,7 @@ it was.
 | `moments` | photo in a group of one moment | The id of the group's first photo. Derived with `items`, once `tps moments` has said how to group. In an item's JSON it is `moment`, an id for `show` and `get`; without it the photo is in no group |
 | `texts` | piece of text | Item, source, text, start and end second, model, confidence |
 | `texts_fts` | | FTS5 over `texts` |
+| `done` | item and pass | When, with which model, and the error if it failed |
 
 `items` is derived. A sidecar that arrives in a later zip changes the photo in
 an earlier one, because matching always runs over everything read so far.
@@ -111,7 +112,8 @@ tps scan                  read the files: hashes, small copies, video facts;
                           --frame-size
 tps moments               group scanned photos of one moment: --seconds
                           --look-distance; then search --one-per-moment
-tps describe              run your model command on photos and scenes
+tps describe              run your model command on photos and frames
+tps import <FILE>         descriptions, speech or sounds made elsewhere
 tps audio <ID>            a video's sound, whole or --from/--to, as wav, flac or m4a
 tps transcribe            speech to text with a local model
 tps sounds                kinds of sound with a local model, with a score
@@ -123,10 +125,13 @@ about an item; they need not be in the same text. `--seen`, `--said` and
 `--heard` limit a phrase to that source. A match in a video says at which
 second. Without words, the filters alone select.
 
-**Model command.** `describe` runs a command of the user's for each batch: a
-JSON document on its standard input (image paths, and time, place and labels),
-JSON lines on its standard output. `tps` ships the contract and a neutral
-example. The rubric, the model and the cost are the user's.
+**Model command.** `describe` runs a command of the user's once for each item:
+a JSON document on its standard input (`schema`, `id`, `kind`, `prompt`, and
+`images` with the `path` of each small picture and `at_s` for a video's frames),
+and on its standard output plain text or one JSON object with `text` and
+`scenes` (`start_s`, `end_s`, `text`). No name, date, place or label is in the
+request. `tps` ships the contract and a neutral example. The rubric, the model
+and the cost are the user's.
 
 ## What the first version leaves out
 

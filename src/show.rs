@@ -7,6 +7,7 @@ use serde_json::{json, Map, Value};
 use crate::index;
 use crate::library::{db_error, Library};
 use crate::scan::{frame_path, small_path};
+use crate::texts::Pass;
 
 /// Set a field only when it has a value: the family omits unknown fields.
 fn put(o: &mut Map<String, Value>, key: &str, v: Option<impl Into<Value>>) {
@@ -183,6 +184,29 @@ pub fn show(library: &Library, id: &str, json: bool) -> Result<(), CliError> {
     if !frames.is_empty() {
         v["frames"] = json!(frames);
     }
+    for pass in Pass::ALL {
+        let said: Vec<Value> = db
+            .prepare_cached(
+                "SELECT text, start_s, end_s, score, model FROM texts
+                 WHERE item = ?1 AND source = ?2 ORDER BY start_s, id",
+            )
+            .and_then(|mut q| {
+                q.query_map([&output::scalar(&v["id"]), pass.source()], |r| {
+                    let mut o = Map::new();
+                    put(&mut o, "text", r.get::<_, Option<String>>(0)?);
+                    put(&mut o, "start_s", r.get::<_, Option<f64>>(1)?);
+                    put(&mut o, "end_s", r.get::<_, Option<f64>>(2)?);
+                    put(&mut o, "score", r.get::<_, Option<f64>>(3)?);
+                    put(&mut o, "model", r.get::<_, Option<String>>(4)?);
+                    Ok(Value::Object(o))
+                })?
+                .collect()
+            })
+            .map_err(db_error)?;
+        if !said.is_empty() {
+            v[pass.source()] = json!(said);
+        }
+    }
     let small = small_path(&library.folder, &output::scalar(&v["id"]));
     if small.is_file() {
         v["small_copy"] = json!(small.display().to_string());
@@ -244,6 +268,14 @@ pub fn status(library: &Library, json: bool) -> Result<(), CliError> {
         ("albums", "SELECT count(DISTINCT album) FROM item_albums"),
     ] {
         o.insert(key.into(), json!(count(sql)?));
+    }
+    for pass in Pass::ALL {
+        let sql = format!(
+            "SELECT count(*) FROM done WHERE pass = '{}' AND error IS NULL
+             AND item IN (SELECT id FROM items)",
+            pass.name()
+        );
+        o.insert(format!("done_{}", pass.name()), json!(count(&sql)?));
     }
     let missing = index::known(&library.db)?
         .iter()

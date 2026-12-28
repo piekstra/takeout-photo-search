@@ -29,6 +29,8 @@ tps events --from 2021 --min 20                # runs close in time and place
 tps people                                     # face labels; also: tps albums
 tps scan --from 2021                           # read the photos themselves
 tps moments                                    # then: tps search --one-per-moment
+tps describe --command ./describe.sh           # with a model you choose
+tps search "brown dog" snow                    # then also finds what is seen
 tps show 0a1b                                  # one item, by the start of its id
 tps get 0a1b -o ~/Desktop                      # its original
 tps search kite --ids | tps get - -o kites     # every original a search finds
@@ -59,8 +61,9 @@ there already; what was not fetched is in `failed`, with a `code` and a
 `message`.
 
 `scan` reads the photos: camera, size, a hash of how each looks, and a small
-copy (`--small` pixels, 0 for none). It takes the same filters as `search`, does
-only what is not done yet, and can be stopped at any time. It unpacks at most
+copy (`--small` pixels, 0 for none). It takes the same filters as `search` (a
+video's length, which only a scan finds, just with `--again`), does only what is
+not done yet, and can be stopped at any time. It unpacks at most
 `--scratch-limit` GB at once and stops while `--keep-free` GB are still free.
 A photo that cannot be read, or a run that stopped early, makes the exit code 1.
 `--retry-failed` tries those again. `--again` reads everything again, which small
@@ -78,6 +81,19 @@ large. `show` then has the video's `duration_s`, `fps`, `video_codec`,
 seconds. This needs `ffmpeg` and `ffprobe`; without them videos are left out,
 which the run says, and photos are still scanned. The short videos of live and
 motion photos are tied to their photo and left out unless you give `--motion`.
+
+`describe` has no model of its own. It runs your command for each photo and
+video with a JSON request on standard input: a neutral prompt (or
+`--prompt-file`) and the paths of small pictures, for a video its frames with
+their times. What the command prints is searchable: plain text, or JSON as
+`{"text": …, "scenes": [{"start_s": …, "end_s": …, "text": …}]}`.
+[examples/describe-with-ollama.py](examples/describe-with-ollama.py) asks a
+model on your own machine. **If your command sends pictures to a service, they
+leave your machine**; `tps` itself sends nothing. `--dry-run` shows a request.
+
+`import` takes in descriptions you already have, as lines of JSON. An item's
+lines replace what the index had for it from the same `source`; `--dry-run` says
+how much that is.
 
 The library is a folder, `~/.local/share/takeout-photo-search` unless
 `--library` or `TPS_LIBRARY` names another: the index, which is one SQLite file,
