@@ -10,6 +10,10 @@ use serde_json::Value;
 const COMMANDS: &[&[&str]] = &[
     &[],
     &["index"],
+    &["search"],
+    &["events"],
+    &["people"],
+    &["albums"],
     &["status"],
     &["show"],
     &["self-update"],

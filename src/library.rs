@@ -5,15 +5,20 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pk_cli_core::CliError;
+use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
 use crate::index;
+use crate::place::distance_km;
 
 /// The tables, in steps: an index has had as many as its `user_version` says,
 /// and opening it applies the rest. A released step is never edited. A step
 /// may drop and remake what `index::resolve` derives, and then sets `stale`;
 /// to everything else it only adds.
-const STEPS: &[&str] = &[include_str!("schema/1-index.sql")];
+const STEPS: &[&str] = &[
+    include_str!("schema/1-index.sql"),
+    include_str!("schema/2-search.sql"),
+];
 /// Rebuilding the items of a large library keeps others waiting this long.
 const PATIENCE: Duration = Duration::from_secs(300);
 
@@ -57,6 +62,10 @@ impl Library {
         db.busy_timeout(PATIENCE).map_err(db_error)?;
         db.pragma_update(None, "journal_mode", "WAL")
             .map_err(db_error)?;
+        // With a write-ahead log this can lose the last steps in a power cut,
+        // never damage the index; the next run repeats them.
+        db.pragma_update(None, "synchronous", "NORMAL")
+            .map_err(db_error)?;
         db.pragma_update(None, "foreign_keys", true)
             .map_err(db_error)?;
         Self::brought_up_to_date(db, folder)
@@ -83,6 +92,19 @@ impl Library {
     }
 
     fn brought_up_to_date(db: Connection, folder: &Path) -> Result<Self, CliError> {
+        db.create_scalar_function(
+            "km",
+            4,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |c| {
+                let v = |i| c.get::<Option<f64>>(i);
+                Ok(match (v(0)?, v(1)?, v(2)?, v(3)?) {
+                    (Some(a), Some(b), Some(c), Some(d)) => Some(distance_km((a, b), (c, d))),
+                    _ => None,
+                })
+            },
+        )
+        .map_err(db_error)?;
         let had = version(&db)?;
         if had < STEPS.len() {
             let tx = write(&db)?;
@@ -93,6 +115,9 @@ impl Library {
                     .map_err(db_error)?;
             }
             tx.commit().map_err(db_error)?;
+            if had > 0 {
+                eprintln!("bringing the index up to date with this tps");
+            }
             index::resolve_if_stale(&db)?;
         } else if had > STEPS.len() {
             return Err(CliError::Other(format!(
@@ -100,6 +125,9 @@ impl Library {
                 folder.display()
             ))
             .with_remedy("run `tps self-update`"));
+        } else if index::derived_otherwise(&db)? {
+            eprintln!("bringing the index up to date with this tps");
+            index::resolve_if_stale(&db)?;
         }
         Ok(Library {
             db,

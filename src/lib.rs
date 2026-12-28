@@ -2,10 +2,13 @@
 //! `docs/DESIGN.md` has the decisions behind it.
 
 pub mod cli;
+mod events;
+mod filter;
 mod index;
 mod library;
 mod names;
 mod place;
+mod search;
 mod show;
 mod source;
 mod standard;
@@ -20,14 +23,40 @@ use library::Library;
 pub const BIN: &str = "tps";
 pub const REPO: &str = "piekstra/takeout-photo-search";
 
+/// How a command that ran to its end went.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Outcome {
+    Whole,
+    /// Part of it could not be done, and the report says what. Exit 1, without
+    /// an error document: the report is the run's one document.
+    Partial,
+}
+
+impl Outcome {
+    fn of(failed: usize) -> Self {
+        match failed {
+            0 => Outcome::Whole,
+            _ => Outcome::Partial,
+        }
+    }
+}
+
 /// Run one command.
-pub fn run(cli: &Cli) -> Result<(), CliError> {
+pub fn run(cli: &Cli) -> Result<Outcome, CliError> {
     let json = cli.common.json;
     let folder = || library::folder(cli.library.as_deref());
     match &cli.command {
         Command::Index(args) => {
-            index::run(&Library::create(&folder()?)?, args, json, cli.common.quiet)
+            return index::run(&Library::create(&folder()?)?, args, json, cli.common.quiet);
         }
+        Command::Search(args) => {
+            search::run(&Library::open(&folder()?)?, args, json, cli.common.quiet)
+        }
+        Command::Events(args) => {
+            events::run(&Library::open(&folder()?)?, args, json, cli.common.quiet)
+        }
+        Command::People => search::labels(&Library::open(&folder()?)?, "person", json),
+        Command::Albums => search::labels(&Library::open(&folder()?)?, "album", json),
         Command::Status => show::status(&Library::open(&folder()?)?, json),
         Command::Show { id } => show::show(&Library::open(&folder()?)?, id, json),
         Command::SelfUpdate(args) => standard::self_update(args, json, cli.common.quiet),
@@ -39,5 +68,6 @@ pub fn run(cli: &Cli) -> Result<(), CliError> {
             standard::info();
             Ok(())
         }
-    }
+    }?;
+    Ok(Outcome::Whole)
 }

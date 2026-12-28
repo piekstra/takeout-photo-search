@@ -8,6 +8,16 @@ use flate2::read::GzDecoder;
 
 static TABLE: &[u8] = include_bytes!("../assets/places.tsv.gz");
 
+/// The table's checksum, which gzip keeps in its last 8 bytes.
+pub fn table_sum() -> u32 {
+    let sum = TABLE
+        .len()
+        .checked_sub(8)
+        .and_then(|at| TABLE.get(at..at + 4));
+    sum.and_then(|b| b.try_into().ok())
+        .map_or(0, u32::from_le_bytes)
+}
+
 /// Farther than this from every town, a position gets no town name.
 const NAMED_WITHIN_KM: f64 = 100.0;
 const EARTH_KM: f64 = 6371.0;
@@ -22,10 +32,17 @@ pub struct Town {
     zone: usize,
 }
 
+#[derive(Debug, Clone)]
+pub struct Region {
+    pub country_code: String,
+    pub code: String,
+    pub name: String,
+}
+
 #[derive(Debug)]
 pub struct Gazetteer {
     pub countries: Vec<(String, String)>,
-    pub regions: Vec<String>,
+    pub regions: Vec<Region>,
     zones: Vec<String>,
     /// Ordered by latitude.
     pub towns: Vec<Town>,
@@ -75,7 +92,11 @@ fn parse(text: &str) -> Option<Gazetteer> {
         let f: Vec<&str> = line.split('\t').collect();
         match f.as_slice() {
             ["C", code, name] => g.countries.push((code.to_string(), name.to_string())),
-            ["R", _, _, name] => g.regions.push(name.to_string()),
+            ["R", country, code, name] => g.regions.push(Region {
+                country_code: country.to_string(),
+                code: code.to_string(),
+                name: name.to_string(),
+            }),
             ["Z", name] => g.zones.push(name.to_string()),
             ["T", name, lat, lon, country, region, zone] => g.towns.push(Town {
                 name: name.to_string(),
@@ -92,8 +113,8 @@ fn parse(text: &str) -> Option<Gazetteer> {
 }
 
 impl Gazetteer {
-    pub fn region_of(&self, town: &Town) -> Option<&str> {
-        self.regions.get(town.region?).map(String::as_str)
+    pub fn region_of(&self, town: &Town) -> Option<&Region> {
+        self.regions.get(town.region?)
     }
 
     pub fn country_name(&self, code: &str) -> Option<&str> {
@@ -134,7 +155,7 @@ impl Gazetteer {
         let named = |s: Option<&str>| s.filter(|_| near).map(str::to_string);
         Some(Named {
             place: named(Some(&town.name)),
-            region: named(self.region_of(town)),
+            region: named(self.region_of(town).map(|r| r.name.as_str())),
             country: named(self.country_name(&town.country_code)),
             country_code: named(Some(&town.country_code)),
             zone: self.zones[town.zone].clone(),
@@ -143,9 +164,122 @@ impl Gazetteer {
     }
 }
 
+/// What a place name typed by a person stands for.
+#[derive(Debug, PartialEq)]
+pub enum Meant {
+    /// Towns of that name: their positions.
+    Towns(Vec<(f64, f64)>),
+    Region {
+        country_code: String,
+        name: String,
+    },
+    Country {
+        country_code: String,
+    },
+}
+
+/// Names compare without case, accents and punctuation, and with the usual
+/// short forms written out.
+fn plain(name: &str) -> String {
+    let ascii = deunicode::deunicode(name).to_lowercase();
+    let words = ascii
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .map(|w| match w {
+            "st" => "saint",
+            "ste" => "sainte",
+            "ft" => "fort",
+            "mt" => "mount",
+            w => w,
+        });
+    words.collect::<Vec<_>>().join(" ")
+}
+
+impl Gazetteer {
+    /// `Springfield`, `Springfield, Illinois`, `Springfield, US`, `Bavaria`
+    /// or `Japan`. A country or region wins over a town of the same name.
+    pub fn look_up(&self, typed: &str) -> Option<Meant> {
+        let mut parts = typed.split(',').map(plain).filter(|p| !p.is_empty());
+        let name = parts.next()?;
+        let within: Vec<String> = parts.collect();
+        let country_is = |code: &str, name: &str| {
+            plain(code) == name || self.country_name(code).is_some_and(|c| plain(c) == name)
+        };
+        let region_is = |r: &Region, name: &str| plain(&r.name) == name || plain(&r.code) == name;
+        if within.is_empty() {
+            let country = self.countries.iter().find(|(_, n)| plain(n) == name);
+            if let Some((code, _)) = country {
+                return Some(Meant::Country {
+                    country_code: code.clone(),
+                });
+            }
+        }
+        let region = self.regions.iter().find(|r| {
+            plain(&r.name) == name && within.iter().all(|w| country_is(&r.country_code, w))
+        });
+        if let Some(r) = region {
+            return Some(Meant::Region {
+                country_code: r.country_code.clone(),
+                name: r.name.clone(),
+            });
+        }
+        let towns: Vec<(f64, f64)> = self
+            .towns
+            .iter()
+            .filter(|t| {
+                plain(&t.name) == name
+                    && within.iter().all(|w| {
+                        country_is(&t.country_code, w)
+                            || self.region_of(t).is_some_and(|r| region_is(r, w))
+                    })
+            })
+            .map(|t| (t.lat, t.lon))
+            .collect();
+        (!towns.is_empty()).then_some(Meant::Towns(towns))
+    }
+
+    /// Town names that hold the typed one, for a message.
+    pub fn like(&self, typed: &str) -> Vec<String> {
+        let typed = plain(typed.split(',').next().unwrap_or(typed));
+        let mut names: Vec<String> = self
+            .towns
+            .iter()
+            .filter(|t| !typed.is_empty() && plain(&t.name).contains(&typed))
+            .map(|t| t.name.clone())
+            .collect();
+        names.sort_by_key(|n| (n.len(), n.clone()));
+        names.dedup();
+        names.truncate(5);
+        names
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_places() {
+        let g = gazetteer();
+        let towns = |typed: &str| match g.look_up(typed) {
+            Some(Meant::Towns(t)) => t.len(),
+            other => panic!("{typed}: {other:?}"),
+        };
+        assert!(towns("London") > towns("london, canada"));
+        assert_eq!(towns("St. Louis, MO"), 1);
+        assert_eq!(towns("saint louis, Missouri, United States"), 1);
+        assert!(towns("reykjavik") == 1);
+        assert_eq!(
+            g.look_up("japan"),
+            Some(Meant::Country {
+                country_code: "JP".into()
+            })
+        );
+        assert!(matches!(g.look_up("Bavaria"), Some(Meant::Region { .. })));
+        assert_eq!(g.look_up("Nosuchplace"), None);
+        assert_eq!(g.look_up(", ,"), None);
+        assert!(!g.like("reykj").is_empty());
+    }
 
     #[test]
     fn a_position_in_town_gets_its_names_and_zone() {

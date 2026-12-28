@@ -11,10 +11,11 @@ use serde_json::{json, Value};
 use crate::cli::IndexArgs;
 use crate::library::{db_error, write, Library};
 use crate::names::{self, Kind, Sidecars};
-use crate::place::gazetteer;
+use crate::place::{self, gazetteer};
 use crate::source::{self, Archive, Span};
 use crate::times::{self, Clues};
 use crate::ziptoc::{self, Entry, Packed};
+use crate::Outcome;
 
 /// No sidecar is anywhere near this large.
 const MAX_SIDECAR: u64 = 8 << 20;
@@ -25,13 +26,19 @@ const MAX_READ: u64 = 8 << 20;
 pub const HOME_ZONE: &str = "home_zone";
 /// The setting that is 1 while `items` lacks something the other tables say.
 const STALE: &str = "stale";
+const DERIVED_WITH: &str = "derived_with";
 
 /// An item's id: its CRC-32 and size, both known from the zip's directory.
 pub fn item_id(crc: u32, size: u64) -> String {
     format!("{crc:08x}-{size:x}")
 }
 
-pub fn run(library: &Library, args: &IndexArgs, json: bool, quiet: bool) -> Result<(), CliError> {
+pub fn run(
+    library: &Library,
+    args: &IndexArgs,
+    json: bool,
+    quiet: bool,
+) -> Result<Outcome, CliError> {
     if let Some(zone) = &args.home_zone {
         jiff::tz::TimeZone::get(zone).map_err(|_| {
             CliError::Usage(format!(
@@ -92,7 +99,7 @@ pub fn run(library: &Library, args: &IndexArgs, json: bool, quiet: bool) -> Resu
     }
     let mut forgotten = 0;
     if args.forget_missing {
-        forgotten = forget_missing(&library.db)?;
+        forgotten = forget_missing(&library.db, quiet)?;
     }
     resolve_if_stale(&library.db)?;
     let items: i64 = library
@@ -129,11 +136,7 @@ pub fn run(library: &Library, args: &IndexArgs, json: bool, quiet: bool) -> Resu
             v["items"], v["read"], v["unchanged"], v["failed"]
         );
     });
-    if failed > 0 {
-        // The report is the one document; an error would be a second.
-        std::process::exit(1);
-    }
-    Ok(())
+    Ok(Outcome::of(failed))
 }
 
 pub fn set(db: &Connection, key: &str, value: &str) -> Result<(), CliError> {
@@ -191,10 +194,15 @@ fn relocate(db: &Connection, from: &Archive, to: &Archive) -> Result<(), CliErro
     tx.commit().map_err(db_error)
 }
 
-fn forget_missing(db: &Connection) -> Result<usize, CliError> {
+/// Take out the zips that are certainly deleted. One on a disk that is not
+/// connected, or that cannot be asked about, stays.
+fn forget_missing(db: &Connection, quiet: bool) -> Result<usize, CliError> {
     let tx = write(db)?;
     let mut forgotten = 0;
-    for a in known(&tx)?.iter().filter(|a| !a.is_there()) {
+    for a in known(&tx)?.iter().filter(|a| a.is_deleted()) {
+        if !quiet {
+            eprintln!("forgotten: {}", a.address);
+        }
         forgotten += tx
             .execute("DELETE FROM archives WHERE address = ?1", [&a.address])
             .map_err(db_error)?;
@@ -420,10 +428,22 @@ struct Item {
 }
 
 pub fn resolve_if_stale(db: &Connection) -> Result<(), CliError> {
-    match setting(db, STALE)?.as_deref() {
-        Some("1") => resolve(db),
-        _ => Ok(()),
+    if setting(db, STALE)?.as_deref() == Some("1") || derived_otherwise(db)? {
+        resolve(db)?;
     }
+    Ok(())
+}
+
+/// What items are derived with: this code and the table of places. Raise the
+/// number with every change to what `resolve` makes of the same input.
+fn derivation() -> String {
+    format!("1-{:08x}", place::table_sum())
+}
+
+/// Whether another `tps` derived the items from what was read.
+pub fn derived_otherwise(db: &Connection) -> Result<bool, CliError> {
+    let with = setting(db, DERIVED_WITH)?;
+    Ok(with.is_some_and(|w| w != derivation()))
 }
 
 /// Rebuild `items` from everything read so far. A sidecar can be in another
@@ -515,6 +535,11 @@ fn resolve(db: &Connection) -> Result<(), CliError> {
         at = end;
     }
 
+    tx.execute(
+        "DELETE FROM texts WHERE source IN ('name', 'caption', 'album', 'person', 'place')",
+        [],
+    )
+    .map_err(db_error)?;
     for table in ["items", "item_albums", "item_people"] {
         tx.execute(&format!("DELETE FROM {table}"), [])
             .map_err(db_error)?;
@@ -523,6 +548,7 @@ fn resolve(db: &Connection) -> Result<(), CliError> {
         store_item(&tx, id, item, &home_zone)?;
     }
     set(&tx, STALE, "0")?;
+    set(&tx, DERIVED_WITH, &derivation())?;
     tx.commit().map_err(db_error)?;
     Ok(())
 }
@@ -604,7 +630,20 @@ fn store_item(
         ])
     })
     .map_err(db_error)?;
+    let mut texts: Vec<(&str, String)> = vec![("name", item.name.clone())];
+    texts.extend(caption.map(|c| ("caption", c.to_string())));
+    if let Some(n) = &named {
+        let words: Vec<&str> = [&n.place, &n.region, &n.country]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        if !words.is_empty() {
+            texts.push(("place", words.join(", ")));
+        }
+    }
     for album in &item.albums {
+        texts.push(("album", album.clone()));
         tx.execute("INSERT INTO item_albums VALUES(?1, ?2)", [id, album])
             .map_err(db_error)?;
     }
@@ -616,7 +655,13 @@ fn store_item(
         .filter(|n| !n.is_empty())
         .collect();
     for person in people {
+        texts.push(("person", person.to_string()));
         tx.execute("INSERT INTO item_people VALUES(?1, ?2)", [id, person])
+            .map_err(db_error)?;
+    }
+    for (source, text) in texts {
+        tx.prepare_cached("INSERT INTO texts(item, source, text) VALUES(?1, ?2, ?3)")
+            .and_then(|mut q| q.execute([id, source, &text]))
             .map_err(db_error)?;
     }
     Ok(())
