@@ -13,6 +13,8 @@ pub struct Piece {
     pub start_s: Option<f64>,
     pub end_s: Option<f64>,
     pub score: Option<f64>,
+    /// When it is not the pass's one model.
+    pub model: Option<String>,
 }
 
 /// A pass, and the source its texts are under in a search.
@@ -86,7 +88,7 @@ pub fn store(
                     p.text,
                     p.start_s,
                     p.end_s,
-                    model,
+                    p.model.as_deref().or(model),
                     p.score
                 ])?;
             }

@@ -23,7 +23,8 @@ make verify     # fmt-check, clippy -D warnings, tests, smoke: what CI runs
 - **Mechanism, not policy.** Thresholds are flags with plain defaults. No
   rubric, scoring or preference about which photos matter.
 - **Nothing leaves the machine** unless the user configured the command or the
-  destination that takes it.
+  destination that takes it. `tps` itself goes to the network only for
+  `self-update` and `models get`, which fetch and send nothing of the library.
 - **Resumable.** Every pass commits each item as it finishes, and a second run
   does only what is left.
 - **Bounded disk.** Scratch files stay under the scratch limit and are removed

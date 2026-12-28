@@ -1,13 +1,14 @@
 //! The sound of a video: taking it out, and where there is any.
 
 use std::ffi::{OsStr, OsString};
-use std::io::{BufReader, Read};
+use std::fs::File;
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use crate::video::run;
 
 /// The bytes of a wav file before its samples, as `wav` writes it.
-pub const HEADER: u64 = 44;
+const HEADER: u64 = 44;
 /// How finely loudness is looked at, in seconds.
 const STEP_S: f64 = 0.25;
 /// Quieter gaps shorter than this do not end a stretch of sound.
@@ -85,20 +86,69 @@ pub fn silence(rate: u32, seconds: u32) -> Vec<u8> {
     out
 }
 
-/// The samples of a file that `wav` wrote.
-pub fn samples(wav: impl Read) -> Result<impl Iterator<Item = f32>, String> {
-    let mut wav = BufReader::with_capacity(1 << 16, wav);
-    let mut header = [0; HEADER as usize];
-    wav.read_exact(&mut header)
-        .map_err(|e| format!("its sound is cut short: {e}"))?;
-    if &header[36..40] != b"data" {
-        return Err("its sound is not as ffmpeg was asked to write it".into());
+/// A file that `wav` wrote.
+pub struct Wav {
+    file: File,
+    rate: u32,
+    samples: u64,
+}
+
+impl Wav {
+    pub fn open(path: &Path, rate: u32) -> Result<Self, String> {
+        let mut file = File::open(path).map_err(|e| e.to_string())?;
+        let mut header = [0; HEADER as usize];
+        file.read_exact(&mut header)
+            .map_err(|e| format!("its sound is cut short: {e}"))?;
+        if &header[36..40] != b"data" {
+            return Err("its sound is not as ffmpeg was asked to write it".into());
+        }
+        let bytes = file.metadata().map_err(|e| e.to_string())?.len();
+        Ok(Wav {
+            file,
+            rate,
+            samples: (bytes - HEADER) / 2,
+        })
     }
-    let mut two = [0; 2];
-    Ok(std::iter::from_fn(move || {
-        wav.read_exact(&mut two).ok()?;
-        Some(f32::from(i16::from_le_bytes(two)) / 32768.0)
-    }))
+
+    pub fn length_s(&self) -> f64 {
+        self.samples as f64 / f64::from(self.rate)
+    }
+
+    /// How many samples it has.
+    pub fn count(&self) -> u64 {
+        self.samples
+    }
+
+    /// All of it, one after the other.
+    pub fn samples(&mut self) -> Result<impl Iterator<Item = f32> + '_, String> {
+        self.file
+            .seek(SeekFrom::Start(HEADER))
+            .map_err(|e| e.to_string())?;
+        let mut from = BufReader::with_capacity(1 << 16, &mut self.file);
+        let mut two = [0; 2];
+        Ok(std::iter::from_fn(move || {
+            from.read_exact(&mut two).ok()?;
+            Some(sample(two))
+        }))
+    }
+
+    /// A part of it, shorter at the end.
+    pub fn part(&mut self, start_s: f64, length_s: f64) -> Result<Vec<f32>, String> {
+        let at = |s: f64| (s * f64::from(self.rate)) as u64;
+        let from = at(start_s).min(self.samples);
+        let count = at(length_s).min(self.samples - from);
+        let mut bytes = Vec::new();
+        self.file
+            .seek(SeekFrom::Start(HEADER + from * 2))
+            .and_then(|_| (&mut self.file).take(count * 2).read_to_end(&mut bytes))
+            .map_err(|e| e.to_string())?;
+        let (pairs, _) = bytes.as_chunks::<2>();
+        Ok(pairs.iter().map(|b| sample(*b)).collect())
+    }
+}
+
+fn sample(bytes: [u8; 2]) -> f32 {
+    f32::from(i16::from_le_bytes(bytes)) / 32768.0
 }
 
 /// The stretches louder than `floor_db`.
@@ -136,6 +186,15 @@ pub fn loud(samples: impl Iterator<Item = f32>, rate: u32, floor_db: f64) -> Vec
         l.peak_db = (l.peak_db * 10.0).round() / 10.0;
     }
     out
+}
+
+/// Where something that is said to start at `start_s` can be heard first: a
+/// speech model counts the silence before a sentence to it.
+pub fn heard_from(loud: &[Loud], start_s: f64, end_s: f64) -> f64 {
+    let next = loud.iter().find(|l| l.end_s > start_s);
+    next.map(|l| l.start_s)
+        .filter(|s| *s > start_s && *s < end_s)
+        .unwrap_or(start_s)
 }
 
 /// `1:20`, `1:02:03.5` or `80.5` as seconds.
@@ -176,14 +235,49 @@ mod tests {
         assert_eq!(spans, [(1.0, 3.0), (6.0, 7.0)]);
         assert_eq!((found[0].peak_db, found[1].peak_db), (-6.0, -20.0));
         assert!(loud([].into_iter(), rate, -50.0).is_empty());
+        assert_eq!(heard_from(&found, 0.0, 4.0), 1.0);
+        assert_eq!(heard_from(&found, 2.0, 4.0), 2.0);
+        // Nothing loud in it, or nothing loud at all: as it was said.
+        assert_eq!(heard_from(&found, 3.5, 5.0), 3.5);
+        assert_eq!(heard_from(&found, 9.0, 10.0), 9.0);
+        assert_eq!(heard_from(&[], 1.0, 2.0), 1.0);
+    }
+
+    #[test]
+    fn a_wav_is_read_whole_and_in_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.wav");
+        let mut bytes = vec![0; 36];
+        bytes.extend(b"data\0\0\0\0");
+        bytes.extend((0..30i16).flat_map(|i| (i * 1024).to_le_bytes()));
+        std::fs::write(&path, &bytes).unwrap();
+        let mut wav = Wav::open(&path, 10).unwrap();
+        assert_eq!(wav.length_s(), 3.0);
+        let last = wav.part(2.8, 5.0).unwrap();
+        assert_eq!(last, [28.0 / 32.0, 29.0 / 32.0]);
+        assert_eq!(wav.samples().unwrap().count(), 30);
+        assert!(wav.part(9.0, 5.0).unwrap().is_empty());
+        std::fs::write(&path, &bytes[..40]).unwrap();
+        assert!(Wav::open(&path, 10).is_err());
     }
 
     #[test]
     fn silence_is_a_wav_without_a_sound() {
-        let bytes = silence(1000, 2);
-        let all: Vec<f32> = samples(&bytes[..]).unwrap().collect();
-        assert_eq!((bytes.len(), all.len()), (4_044, 2_000));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.wav");
+        std::fs::write(&path, silence(1000, 2)).unwrap();
+        let mut wav = Wav::open(&path, 1000).unwrap();
+        assert_eq!((wav.count(), wav.length_s()), (2_000, 2.0));
+        let all: Vec<f32> = wav.samples().unwrap().collect();
+        assert_eq!(all.len(), 2_000);
         assert!(all.iter().all(|s| *s == 0.0));
+        // Another reader takes it for the same.
+        let of = "stream=codec_name,sample_rate,channels,duration";
+        let args = ["-v", "error", "-show_entries", of, "-of", "csv=p=0"];
+        let args = [&args.map(OsStr::new)[..], &[path.as_os_str()]].concat();
+        let said = run("ffprobe", &args).unwrap();
+        let said = String::from_utf8_lossy(&said);
+        assert_eq!(said.trim(), "pcm_s16le,1000,1,2.000000");
     }
 
     #[test]

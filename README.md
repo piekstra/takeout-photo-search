@@ -33,6 +33,9 @@ tps describe --command ./describe.sh           # with a model you choose
 tps search "brown dog" snow                    # then also finds what is seen
 tps listen --speech-model ggml-small.bin       # what is said, on this machine
 tps search --said "mind the step"
+tps models get kinds                           # once; 10 MB
+tps listen --kinds                             # laughter, music, barking, …
+tps search --heard "sandhill crane"
 tps audio 0a1b --from 1:20 --to 1:35 --format flac
 tps show 0a1b                                  # one item, by the start of its id
 tps get 0a1b -o ~/Desktop                      # its original
@@ -103,6 +106,13 @@ takes the sound out of one video. Both need `ffmpeg` and `ffprobe`. `show` then
 lists the stretches of `sound` and what is `said`, and `status` counts the videos
 listened to.
 
+With `--kinds`, `listen` names kinds of sound in pieces of five seconds, and with
+`--species` also birds and other animals by their calls. Each has a score from 0
+to 1, shown in results. It says how sure the model is, not how likely it is to be
+right: wind, a crowd or a toy can fool it, so listen before you rely on it
+(`tps audio`). Both models run on this machine and are downloaded once, by `tps
+models get kinds` (10 MB) and `tps models get species` (207 MB).
+
 `import` takes in descriptions you already have, as lines of JSON. An item's
 lines replace what the index had for it from the same `source`, and
 `describe` then passes a described item over. `--dry-run` says how many
@@ -119,6 +129,14 @@ possible. `--json` works on every command.
 Place names and time zones come from [GeoNames](https://www.geonames.org)
 ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), reduced by
 `scripts/build_gazetteer.py`.
+
+The kinds of sound are found by [CED](https://huggingface.co/mispeech/ced-mini)
+(Apache-2.0) with the class names of
+[AudioSet](https://research.google.com/audioset/), the species by Google's Perch
+2.0 (Apache-2.0,
+[converted](https://huggingface.co/RobertEcker/earshot-perch-v2) to ONNX).
+English species names come from [Wikidata](https://www.wikidata.org) (CC0), by
+`scripts/build_species.py`.
 
 ## License
 
