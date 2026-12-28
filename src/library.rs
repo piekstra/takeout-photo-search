@@ -21,6 +21,7 @@ const STEPS: &[&str] = &[
     include_str!("schema/2-search.sql"),
     include_str!("schema/3-scan.sql"),
     include_str!("schema/4-moments.sql"),
+    include_str!("schema/5-video.sql"),
 ];
 /// Rebuilding the items of a large library keeps others waiting this long.
 const PATIENCE: Duration = Duration::from_secs(300);
@@ -151,9 +152,11 @@ impl Library {
         } else if index::derived_otherwise(&db)? {
             index::resolve(&db, !at.quiet)?;
         } else if !fetch::is_busy(folder) {
-            // A pass that was stopped left it. One that runs does it at its
-            // end, and would leave it again after each photo.
-            index::resolve_if_stale(&db)?;
+            // A run that was stopped left it. One that is under way does it at
+            // its end, and would leave it again after each zip or photo.
+            if index::is_stale(&db)? {
+                index::resolve(&db, !at.quiet)?;
+            }
         }
         Ok(Library {
             db,

@@ -6,7 +6,7 @@ use serde_json::{json, Map, Value};
 
 use crate::index;
 use crate::library::{db_error, Library};
-use crate::scan::small_path;
+use crate::scan::{frame_path, small_path};
 
 /// Set a field only when it has a value: the family omits unknown fields.
 fn put(o: &mut Map<String, Value>, key: &str, v: Option<impl Into<Value>>) {
@@ -78,12 +78,18 @@ pub fn item(db: &Connection, r: &Row) -> rusqlite::Result<Value> {
     }
     put(&mut o, "bytes", r.get::<_, Option<i64>>("bytes")?);
     let facts = db
-        .prepare_cached("SELECT width, height, make, model, error FROM facts WHERE item = ?1")?
+        .prepare_cached(
+            "SELECT width, height, make, model, duration_s, fps, video_codec, audio_codec, error
+             FROM facts WHERE item = ?1",
+        )?
         .query_row([&id], |r| {
             for key in ["width", "height"] {
                 put(&mut o, key, r.get::<_, Option<i64>>(key)?);
             }
-            for key in ["make", "model"] {
+            for key in ["duration_s", "fps"] {
+                put(&mut o, key, r.get::<_, Option<f64>>(key)?);
+            }
+            for key in ["make", "model", "video_codec", "audio_codec"] {
                 put(&mut o, key, r.get::<_, Option<String>>(key)?);
             }
             put(&mut o, "scan_error", r.get::<_, Option<String>>("error")?);
@@ -156,6 +162,27 @@ pub fn show(library: &Library, id: &str, json: bool) -> Result<(), CliError> {
         })
         .map_err(db_error)?;
     v["files"] = json!(files);
+    let frames: Vec<Value> = db
+        .prepare("SELECT at_ms, why FROM frames WHERE item = ?1 ORDER BY at_ms")
+        .and_then(|mut q| {
+            q.query_map([output::scalar(&v["id"])], |r| {
+                let at: i64 = r.get(0)?;
+                let path = frame_path(&library.folder, &output::scalar(&v["id"]), at);
+                let mut frame = json!({
+                    "at_s": at as f64 / 1000.0,
+                    "why": r.get::<_, String>(1)?,
+                });
+                if path.is_file() {
+                    frame["path"] = json!(path.display().to_string());
+                }
+                Ok(frame)
+            })?
+            .collect()
+        })
+        .map_err(db_error)?;
+    if !frames.is_empty() {
+        v["frames"] = json!(frames);
+    }
     let small = small_path(&library.folder, &output::scalar(&v["id"]));
     if small.is_file() {
         v["small_copy"] = json!(small.display().to_string());

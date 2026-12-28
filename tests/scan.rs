@@ -4,6 +4,7 @@ mod support;
 
 use std::fs;
 use std::io::Cursor;
+use std::path::PathBuf;
 
 use image::{ImageFormat, Rgb, RgbImage};
 use serde_json::Value;
@@ -61,6 +62,31 @@ fn with_exif() -> Vec<u8> {
     out.extend(tiff);
     out.extend(&plain[2..]);
     out
+}
+
+/// A video of 8 seconds: a red scene, then a moving test picture, with a tone.
+fn video() -> Vec<u8> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("made.mp4");
+    let made = std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=320x180:d=4:r=10",
+        ])
+        .args(["-f", "lavfi", "-i", "testsrc=s=320x180:d=4:r=10"])
+        .args(["-f", "lavfi", "-i", "sine=440:d=8"])
+        .args(["-filter_complex", "[0][1]concat=n=2:v=1[v]", "-map", "[v]"])
+        .args(["-map", "2:a", "-g", "10"])
+        .args(["-metadata", "location=+64.1300-021.8900/"])
+        .arg(&path)
+        .status()
+        .expect("these tests need ffmpeg");
+    assert!(made.success());
+    fs::read(path).unwrap()
 }
 
 fn env() -> Env {
@@ -301,4 +327,147 @@ fn photos_of_one_moment_are_grouped() {
     assert_eq!(ids(&[]), 4);
     assert_eq!(ids(&["--one-per-moment"]), 2);
     assert_eq!(e.tps(&["moments", "--look-distance", "65"]).code, 2);
+}
+
+#[test]
+fn a_video_says_its_length_and_gives_frames_and_a_sheet() {
+    let e = Env::new();
+    e.zip(
+        "takeout-001.zip",
+        &[(format!("{YEAR}/VID_20210601_093000.mp4"), video())],
+    );
+    e.index();
+    let report = e.tps(&["--json", "scan", "--frame-every", "3"]).json();
+    assert_eq!(report["scanned"], 1);
+    let v = item(&e, "VID_20210601_093000");
+    assert_eq!(v["duration_s"], 8.0);
+    assert_eq!(v["fps"], 10.0);
+    assert_eq!((&v["width"], &v["height"]), (&320.into(), &180.into()));
+    assert_eq!(v["audio_codec"], "aac");
+    assert_eq!(v["place"], "Reykjavík");
+    let frames: Vec<(f64, &str)> = v["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["at_s"].as_f64().unwrap(), f["why"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        frames,
+        [
+            (0.0, "first"),
+            (3.0, "interval"),
+            (4.0, "scene"),
+            (7.0, "interval")
+        ]
+    );
+    assert!(fs::metadata(v["frames"][3]["path"].as_str().unwrap()).is_ok());
+    let sheet = image::open(v["small_copy"].as_str().unwrap()).unwrap();
+    assert_eq!((sheet.width(), sheet.height()), (640, 360));
+
+    let found = |args: &[&str]| {
+        let mut all = vec!["search", "--ids"];
+        all.extend(args);
+        e.tps(&all).stdout.lines().count()
+    };
+    assert_eq!(found(&["--longer", "7", "--shorter", "9"]), 1);
+    assert_eq!(found(&["--longer", "9"]), 0);
+    assert_eq!(found(&["--longer", "8", "--shorter", "8"]), 1);
+    assert_eq!(found(&["--shorter", "7"]), 0);
+    for wrong in ["nan", "-1"] {
+        assert_eq!(e.tps(&["search", &format!("--longer={wrong}")]).code, 2);
+    }
+    assert_eq!(e.tps(&["scan", "--longer", "7"]).code, 2);
+
+    // A scan that cannot be stored leaves the frames of the one before.
+    let small = PathBuf::from(v["small_copy"].as_str().unwrap());
+    fs::remove_file(&small).unwrap();
+    fs::create_dir(&small).unwrap();
+    let again = [
+        "--json",
+        "scan",
+        "--again",
+        "--longer",
+        "7",
+        "--frame-every",
+        "9",
+    ];
+    assert!(e.tps(&again).partial()["stopped"].is_string());
+    let on_disk = || {
+        let first = PathBuf::from(v["frames"][0]["path"].as_str().unwrap());
+        let folder = first.parent().unwrap();
+        let beside = fs::read_dir(folder.parent().unwrap()).unwrap().count();
+        (fs::read_dir(folder).unwrap().count(), beside)
+    };
+    assert_eq!(item(&e, "VID_20210601_093000")["frames"], v["frames"]);
+    assert_eq!(on_disk(), (4, 1));
+    fs::remove_dir(&small).unwrap();
+    assert_eq!(e.tps(&again).json()["scanned"], 1);
+    let frames = item(&e, "VID_20210601_093000")["frames"].clone();
+    assert_eq!(frames.as_array().unwrap().len(), 2, "{frames}");
+    assert_eq!(on_disk(), (2, 1));
+}
+
+#[test]
+fn a_motion_photos_video_is_left_out_unless_asked_for() {
+    let e = Env::new();
+    let name = "IMG_20210203_120000.jpg";
+    e.zip(
+        "takeout-001.zip",
+        &[
+            (format!("{YEAR}/{name}"), jpeg()),
+            (format!("{YEAR}/IMG_20210203_120000.mp4"), video()),
+            (
+                format!("{YEAR}/{name}.supplemental-metadata.json"),
+                support::fixture("photo-with-position.json"),
+            ),
+        ],
+    );
+    e.index();
+    assert_eq!(e.tps(&["--json", "scan"]).json()["scanned"], 1);
+    assert_eq!(e.tps(&["--json", "scan", "--motion"]).json()["scanned"], 1);
+}
+
+#[test]
+fn a_damaged_video_fails_alone() {
+    let e = Env::new();
+    e.zip(
+        "takeout-001.zip",
+        &[
+            (format!("{YEAR}/broken.mp4"), b"not a video".to_vec()),
+            (format!("{YEAR}/whole.jpg"), jpeg()),
+        ],
+    );
+    e.index();
+    let v = e.tps(&["--json", "scan"]).partial();
+    assert_eq!((&v["scanned"], &v["failed"]), (&1.into(), &1.into()));
+    let why = item(&e, "broken")["scan_error"].clone();
+    assert!(why.as_str().unwrap().contains("ffprobe"), "{why}");
+    for wrong in [["--frame-every", "0"], ["--scene-score", "1.5"]] {
+        assert_eq!(e.tps(&["scan", wrong[0], wrong[1]]).code, 2, "{wrong:?}");
+    }
+}
+
+#[test]
+fn without_ffmpeg_the_report_counts_the_videos_left_out() {
+    let e = Env::new();
+    e.zip(
+        "takeout-001.zip",
+        &[
+            (format!("{YEAR}/a.mp4"), b"not read".to_vec()),
+            (format!("{YEAR}/whole.jpg"), jpeg()),
+        ],
+    );
+    e.index();
+    let out = assert_cmd::Command::cargo_bin("tps")
+        .unwrap()
+        .env("TPS_LIBRARY", e.root.path().join("library"))
+        .env("PATH", e.root.path())
+        .args(["--json", "--quiet", "scan"])
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        (&v["scanned"], &v["videos_left_out"]),
+        (&1.into(), &1.into())
+    );
 }

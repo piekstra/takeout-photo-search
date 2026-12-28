@@ -48,6 +48,14 @@ impl Filter {
             };
             f.and("items.kind = ?", [kind.to_string().into()]);
         }
+        for (length, compare) in [(args.longer, ">="), (args.shorter, "<=")] {
+            if let Some(s) = length {
+                f.and(
+                    &format!("items.id IN (SELECT item FROM facts WHERE duration_s {compare} ?)"),
+                    [s.into()],
+                );
+            }
+        }
         let from = args.from.as_deref().map(days).transpose()?;
         let to = args.to.as_deref().map(days).transpose()?;
         if let (Some((first, _)), Some((_, last))) = (from, to) {

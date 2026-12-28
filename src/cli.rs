@@ -43,7 +43,8 @@ pub enum Command {
     /// Copy originals out of the export. Only their own bytes are read, not
     /// the whole zip.
     Get(GetArgs),
-    /// Read the photos themselves: camera, size, how they look, a small copy.
+    /// Read the photos and videos themselves: camera, size, length, how they
+    /// look, small copies, and frames of videos.
     /// Can be stopped at any time; the next run goes on where it was.
     Scan(ScanArgs),
     /// Group scanned photos of the same moment: bursts, retakes, edited copies.
@@ -137,6 +138,15 @@ pub struct FilterArgs {
     /// Only photos, or only videos.
     #[arg(long, value_enum, help_heading = "Filters")]
     pub kind: Option<KindArg>,
+
+    /// Videos of at least this many seconds. Known after `tps scan`, so there
+    /// it works only with --again.
+    #[arg(long, value_name = "SECONDS", value_parser = seconds, help_heading = "Filters")]
+    pub longer: Option<f64>,
+
+    /// Videos of at most this many seconds.
+    #[arg(long, value_name = "SECONDS", value_parser = seconds, help_heading = "Filters")]
+    pub shorter: Option<f64>,
 
     /// A phrase in a description of what is seen.
     #[arg(long, value_name = "PHRASE", help_heading = "Filters")]
@@ -272,16 +282,53 @@ pub struct ScanArgs {
     pub filter: FilterArgs,
 
     /// The longest side of the small copies kept in the library, in pixels;
-    /// 0 keeps none.
+    /// 0 keeps none. A video's is a sheet of its frames.
     #[arg(long, value_name = "PIXELS", default_value_t = 1024)]
     pub small: u32,
+
+    /// Also the videos that belong to a live or motion photo. They are left
+    /// out otherwise: the photo shows the same.
+    #[arg(long)]
+    pub motion: bool,
+
+    /// Keep a video's frames this many seconds apart, besides those at scene
+    /// changes.
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        default_value_t = 10.0,
+        help_heading = "Videos"
+    )]
+    pub frame_every: f64,
+
+    /// How much a picture must change to be a new scene, from 0 to 1.
+    #[arg(
+        long,
+        value_name = "SCORE",
+        default_value_t = 0.3,
+        help_heading = "Videos"
+    )]
+    pub scene_score: f64,
+
+    /// Keep at most this many frames of one video.
+    #[arg(long, value_name = "N", default_value_t = 40, help_heading = "Videos")]
+    pub max_frames: usize,
+
+    /// The longest side of the frames, in pixels; 0 keeps none.
+    #[arg(
+        long,
+        value_name = "PIXELS",
+        default_value_t = 512,
+        help_heading = "Videos"
+    )]
+    pub frame_size: u32,
 
     /// Also try again what an earlier run could not read.
     #[arg(long)]
     pub retry_failed: bool,
 
-    /// Also read again what is scanned already, such as for small copies of
-    /// another size.
+    /// Also read again what is scanned already or could not be read, such as
+    /// for small copies of another size.
     #[arg(long)]
     pub again: bool,
 
@@ -292,7 +339,7 @@ pub struct ScanArgs {
 #[derive(Args, Debug)]
 pub struct MomentsArgs {
     /// Photos farther apart in time are of different moments, unless others
-    /// in between join them.
+    /// in between join them. Each is compared with 500 before it at most.
     #[arg(long, value_name = "SECONDS", default_value_t = 10)]
     pub seconds: u32,
 
@@ -300,4 +347,11 @@ pub struct MomentsArgs {
     /// same picture; unrelated pictures differ in about 32.
     #[arg(long, value_name = "BITS", default_value_t = 10)]
     pub look_distance: u32,
+}
+
+fn seconds(typed: &str) -> Result<f64, String> {
+    match typed.parse::<f64>() {
+        Ok(n) if n >= 0.0 && n.is_finite() => Ok(n),
+        _ => Err("it is a number of seconds, 0 or more".into()),
+    }
 }

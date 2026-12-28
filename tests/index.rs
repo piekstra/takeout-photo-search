@@ -318,3 +318,32 @@ fn items_another_tps_derived_are_derived_again() {
     let again = e.tps(&["show", &id(PHOTO)]);
     assert!(!again.stderr.contains("up to date"), "{}", again.stderr);
 }
+
+#[test]
+fn a_search_beside_a_running_index_leaves_the_bringing_up_to_date_to_it() {
+    let e = Env::new();
+    e.zip(
+        "takeout-001.zip",
+        &[(format!("{YEAR}/a.jpg"), b"a".to_vec())],
+    );
+    e.index();
+    let library = e.root.path().join("library");
+    let db = rusqlite::Connection::open(library.join("index.sqlite")).unwrap();
+    db.execute("UPDATE settings SET value = '1' WHERE key = 'stale'", [])
+        .unwrap();
+    let lock = std::fs::File::create(library.join("index.lock")).unwrap();
+    lock.lock().unwrap();
+    let said = |args: &[&str]| e.tps(args).stderr;
+    assert!(!said(&["search"]).contains("up to date"));
+    let export = e.export();
+    let second = e.tps(&["index", export.to_str().unwrap()]);
+    assert_eq!(second.code, 1);
+    assert!(
+        second.stderr.contains("another tps index"),
+        "{}",
+        second.stderr
+    );
+    drop(lock);
+    assert!(said(&["search"]).contains("up to date"));
+    assert!(!said(&["search"]).contains("up to date"));
+}
