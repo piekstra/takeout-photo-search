@@ -65,6 +65,7 @@ it was.
 | `texts_fts` | | FTS5 over `texts` |
 | `loud` | stretch of sound in a video | Start, end and the loudest level |
 | `done` | item and pass | When, with which model, and the error if it failed |
+| `mirrored` | file at a destination | Its stamp and the zip that has it |
 
 An archive's address is a path, or `gdrive:<profile>/<folder id>/<file id>`. Its
 stamp is `<size>-<time changed>` on disk and `<size>-<md5>` in Drive. An archive
@@ -81,7 +82,10 @@ video when it is missing or damaged, so it can be deleted.
 `mirrored` says which zip at a destination has each file. The zips are numbered,
 and unpacked in that order the newest copy of a file comes last. The name of the
 zip under way is in `settings` until its files are in `mirrored`, so the next run
-replaces one that a killed run left. `index` refuses a folder with such zips.
+replaces one that a killed run left. `index` refuses a folder with such zips. The
+copy of the index there has `unpacked_from_a_mirror` in `settings`. The first
+`mirror` of a library made from it takes files of the noted size for the noted
+ones, since unpacking changes their times, and removes the setting.
 
 `items` is derived. A sidecar that arrives in a later zip changes the photo in
 an earlier one, because matching always runs over everything read so far.
@@ -127,7 +131,7 @@ tps people, tps albums    the labels, and how many items have each
 tps get <ID>...           the original, by its offset
 tps scan                  read the files: hashes, small copies, video facts;
                           --motion --frame-every --scene-score --max-frames
-                          --frame-size
+                          --frame-size --keep-sound for a later listen
 tps moments               group scanned photos of one moment: --seconds
                           --look-distance; then search --one-per-moment
 tps describe              run your model command on photos and frames
@@ -159,6 +163,21 @@ each of `listen`, `transcribe`, `sounds` and `species`, and does for a video onl
 those that it still needs. The model
 is kept with each text, when its line names one.
 
+**Kinds of sound.** Two models run in the process, through ONNX Runtime: one for
+527 kinds of sound, one for species by their calls. The second always names some
+species, so it hears only the pieces where the first finds an animal that calls.
+Models are downloaded on request, from a fixed revision, against a known
+checksum.
+
+**Drive.** An address is `gdrive:<profile>/<folder id>/<file id>`; the stamp is
+size and md5. A pass that cannot read an archive leaves its items for the next
+run: only what is wrong with the item itself is recorded as failed. After a
+sign-in that did not work, nothing more is asked of Drive in that run.
+
+**Mirror.** Small files travel in zips. Each run adds zips with what is new or
+changed and replaces the index; `mirrored` holds what is where. Unpacked in the
+order of their names, they are a library again.
+
 ## What the first version leaves out
 
 - `.tgz` exports and unpacked folders.
@@ -167,14 +186,3 @@ is kept with each text, when its line names one.
 - A graphical interface.
 - Writing metadata back into files.
 - Windows.
-
-## Order of work
-
-1. Index, status, show (zips on disk).
-2. Search and events.
-3. Drive sources and `get`.
-4. Scan: camera facts, hashes, same-moment groups, small copies.
-5. Describe.
-6. Video: facts, frames, contact sheets, motion photos.
-7. Audio: extraction, where there is sound, speech, kinds of sound.
-8. Mirror.

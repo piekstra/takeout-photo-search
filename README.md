@@ -9,14 +9,26 @@ Nothing leaves your machine unless you plug in a command that sends it.
 
 Unofficial; not affiliated with or endorsed by Google.
 
-**Status:** being built. Exports can be indexed, searched, scanned and read from;
-[docs/DESIGN.md](docs/DESIGN.md) has what comes next.
+**Status:** early. The index may gain tables between versions; an upgrade keeps what
+was read, scanned and described. [docs/DESIGN.md](docs/DESIGN.md) says how it works.
 
 ## Install
 
 ```sh
 cargo install --git https://github.com/piekstra/takeout-photo-search --locked
 ```
+
+Or take `tps` for a Mac with Apple silicon or for Linux (x86_64, glibc 2.39 or
+newer) from the [releases](https://github.com/piekstra/takeout-photo-search/releases);
+`tps self-update` replaces it with the newest. An Intel Mac needs an ONNX Runtime
+of its own to build with: see [CONTRIBUTING.md](CONTRIBUTING.md). Optional
+programs, each only for what it does:
+
+| Program | For |
+|---|---|
+| [`ffmpeg`](https://ffmpeg.org) | Videos and their sound |
+| `whisper-cli` of [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and a model for it | What is said |
+| [`gdrv`](https://github.com/piekstra/drive-cli) 0.5.0 or newer | Exports in Google Drive |
 
 ## Use
 
@@ -155,7 +167,8 @@ this disk; the exit code is then 1, `left` says how many files are not there yet
 and the next run goes on. A run that was cut off may leave a zip that is not
 whole, which the next run replaces, so let a last run end before you rely on it.
 The index holds places, people and what is said in your videos, so choose a folder
-that is not shared. To get the library back, unpack them in the order of their
+that is not shared. It must be one of its own: `mirror` refuses the folder of your
+export or inside the library, and `index` refuses one with a mirror. To get the library back, unpack them in the order of their
 names:
 
 ```sh
@@ -163,6 +176,9 @@ for z in tps-files-*.zip tps-index.zip; do
   unzip -oq "$z" -d ~/.local/share/takeout-photo-search
 done
 ```
+
+`tps mirror` with the same destination then goes on where it was. Under another
+path or address it is a new destination, and everything is sent again.
 
 ## Data
 

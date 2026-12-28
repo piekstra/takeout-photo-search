@@ -67,6 +67,16 @@ fn a_mirror_is_a_library_again_and_grows_by_what_is_new() {
         .join(format!("small/{}/{id}.jpg", &id[..2]))
         .is_file());
 
+    // It goes on where the first one was, though its files have other times.
+    let args = ["--json", "mirror", to.to_str().unwrap()];
+    assert_eq!(e.tps_with(&again, &args).json()["files"], 0);
+    let changed = library.join(format!("small/{}/{id}.jpg", &id[..2]));
+    fs::write(changed, "other").unwrap();
+    assert_eq!(e.tps_with(&again, &args).json()["files"], 1);
+    for name in names(&to).iter().filter(|n| !first.contains(n)) {
+        fs::remove_file(to.join(name)).unwrap();
+    }
+
     assert_eq!(mirror()["files"], 0);
     assert_eq!(names(&to), first, "only the index is written again");
     // Someone took a zip away.
@@ -109,6 +119,13 @@ fn what_changed_goes_again_in_zips_of_the_size_asked_for() {
     let files = |all: Vec<String>| all.iter().filter(|n| n.contains("files")).count();
     // Together the two are more than 1 MB.
     assert_eq!(files(names(&to)), 2);
+
+    // Room for the index is asked for too.
+    let full = mirror(&["--keep-free", "1000000000"]).partial();
+    assert_eq!(
+        (&full["files"], &full["left"], &full["index"]),
+        (&0.into(), &0.into(), &false.into())
+    );
 
     let id = e.tps(&["search", "--ids", "a.jpg"]).stdout;
     let id = id.trim();
