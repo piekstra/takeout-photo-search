@@ -80,6 +80,11 @@ fn local(path: &Path) -> Result<Archive, CliError> {
 }
 
 impl Archive {
+    /// Whether it is where it was when it was indexed, and unchanged.
+    pub fn is_there(&self) -> bool {
+        local(Path::new(&self.address)).is_ok_and(|now| now.stamp == self.stamp)
+    }
+
     /// Hand each span to `each`, in order, as a reader of exactly its bytes.
     /// `each` need not read to the end.
     pub fn read_each(

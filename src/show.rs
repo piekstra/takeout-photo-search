@@ -4,6 +4,7 @@ use pk_cli_core::{output, CliError};
 use rusqlite::{Connection, Row};
 use serde_json::{json, Map, Value};
 
+use crate::index;
 use crate::library::{db_error, Library};
 
 /// Set a field only when it has a value: the family omits unknown fields.
@@ -180,6 +181,16 @@ pub fn status(library: &Library, json: bool) -> Result<(), CliError> {
     ] {
         o.insert(key.into(), json!(count(sql)?));
     }
+    let missing = index::known(&library.db)?
+        .iter()
+        .filter(|a| !a.is_there())
+        .count();
+    o.insert("archives_missing".into(), json!(missing));
+    put(
+        &mut o,
+        "home_zone",
+        index::setting(&library.db, index::HOME_ZONE)?,
+    );
     put(
         &mut o,
         "first",

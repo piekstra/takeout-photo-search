@@ -88,7 +88,7 @@ fn locate(archive: &Archive, tail: &[u8], tail_from: u64) -> Result<(u64, u64, u
         Some(i) => tail.get(i as usize..).unwrap_or_default().to_vec(),
         None => archive.read(Span {
             start: record,
-            end: record + 56,
+            end: record.checked_add(56).ok_or_else(damaged)?,
         })?,
     };
     if !record.starts_with(b"PK\x06\x06") {
@@ -145,7 +145,7 @@ fn parse(directory: &[u8], directory_start: u64, count: u64) -> Option<Vec<Entry
         .collect();
     for (e, end) in found.iter_mut().zip(ends) {
         e.span.end = end;
-        let least = LOCAL_HEADER as u64 + e.packed;
+        let least = e.packed.checked_add(LOCAL_HEADER as u64)?;
         if end.checked_sub(e.span.start)? < least {
             return None;
         }
@@ -323,6 +323,79 @@ mod tests {
         let (_dir, archive) = written(&out);
         let found = entries(&archive).unwrap();
         assert_eq!(contents(&archive, &found[0]).unwrap(), b"stored bytes");
+    }
+
+    /// A directory longer than the tail that is read first.
+    #[test]
+    fn a_long_directory_is_read_on_its_own() {
+        let names: Vec<String> = (0..1500).map(|i| format!("{i:0>60}.jpg")).collect();
+        let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"x"[..])).collect();
+        let bytes = zip(&files, false, "");
+        assert!(u32_at(&bytes, bytes.len() - 10).unwrap() > TAIL);
+        let (_dir, archive) = written(&bytes);
+        assert_eq!(entries(&archive).unwrap().len(), names.len());
+    }
+
+    #[test]
+    fn a_directory_that_does_not_add_up_is_an_error() {
+        let good = zip(FILES, false, "");
+        let end = good.len() - 22;
+        let start = u32_at(&good, end + 16).unwrap() as usize;
+        type Edit = (&'static str, usize, &'static [u8]);
+        let edits: [Edit; 4] = [
+            ("one entry more than there are", end + 10, &[4]),
+            (
+                "a directory past the end",
+                end + 16,
+                &[0xff, 0xff, 0xff, 0x7f],
+            ),
+            ("a wide size without its value", start + 20, &[0xff; 4]),
+            ("data longer than its place", start + 20, &[0xff, 0xff]),
+        ];
+        for (what, at, new) in edits {
+            let mut bytes = good.clone();
+            bytes[at..at + new.len()].copy_from_slice(new);
+            let (_dir, archive) = written(&bytes);
+            assert!(entries(&archive).is_err(), "{what}");
+        }
+        // A zip64 locator that points past every file.
+        let mut bytes = good[..end].to_vec();
+        bytes.extend(b"PK\x06\x07\0\0\0\0");
+        bytes.extend([0xff; 8]);
+        bytes.extend([1, 0, 0, 0]);
+        bytes.extend(&good[end..]);
+        let (_dir, archive) = written(&bytes);
+        assert!(entries(&archive).is_err());
+    }
+
+    #[test]
+    fn a_member_that_is_not_what_the_directory_says_is_an_error() {
+        let (_dir, archive) = written(&zip(FILES, false, ""));
+        let e = &entries(&archive).unwrap()[0];
+        let bytes = archive.read(e.span).unwrap();
+        let right = Packed {
+            crc: e.crc,
+            size: e.size,
+            packed: e.packed,
+            method: e.method,
+        };
+        let why = |bytes: &[u8], member| {
+            unpack(&mut &bytes[..], member, &mut Vec::new())
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(why(
+            &bytes,
+            Packed {
+                method: 99,
+                ..right
+            }
+        )
+        .contains("method 99"));
+        assert!(why(&bytes, Packed { size: 5, ..right }).contains("longer"));
+        assert!(why(&bytes, Packed { size: 50, ..right }).contains("shorter"));
+        assert!(why(&bytes[1..], right).contains("offset"));
+        assert!(why(&bytes[..40], right).contains("shorter"));
     }
 
     #[test]

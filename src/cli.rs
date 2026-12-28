@@ -31,7 +31,8 @@ pub struct Cli {
 pub enum Command {
     /// Read an export's zips into the index: names, times, places, people and
     /// albums, not yet the photos themselves. Run it again when zips are
-    /// added; those already read are skipped.
+    /// added; those already read are skipped. Exit 1 when a zip could not be
+    /// read, with the others in the index.
     Index(IndexArgs),
     /// What the index holds.
     Status,
@@ -55,7 +56,13 @@ pub struct IndexArgs {
     pub sources: Vec<String>,
 
     /// The time zone for photos that say nothing about theirs, such as
-    /// Europe/Paris. Remembered for later runs.
+    /// Europe/Paris. Remembered for later runs; `tps status` shows it, and
+    /// another one replaces it for everything already read.
     #[arg(long, value_name = "ZONE")]
     pub home_zone: Option<String>,
+
+    /// Also take out of the index what was in zips that are not there any
+    /// more.
+    #[arg(long)]
+    pub forget_missing: bool,
 }

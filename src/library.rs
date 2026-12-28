@@ -5,11 +5,17 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pk_cli_core::CliError;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
-const SCHEMA: &str = include_str!("schema.sql");
-/// Raised with every change to the tables.
-const VERSION: i64 = 1;
+use crate::index;
+
+/// The tables, in steps: an index has had as many as its `user_version` says,
+/// and opening it applies the rest. A released step is never edited. A step
+/// may drop and remake what `index::resolve` derives, and then sets `stale`;
+/// to everything else it only adds.
+const STEPS: &[&str] = &[include_str!("schema/1-index.sql")];
+/// Rebuilding the items of a large library keeps others waiting this long.
+const PATIENCE: Duration = Duration::from_secs(300);
 
 pub struct Library {
     pub db: Connection,
@@ -44,19 +50,16 @@ impl Library {
             fs::create_dir_all(folder).map_err(failed)?;
             private(folder).map_err(failed)?;
         }
-        let db = Connection::open(folder.join("index.sqlite")).map_err(db_error)?;
-        db.busy_timeout(Duration::from_secs(30)).map_err(db_error)?;
+        let path = folder.join("index.sqlite");
+        // SQLite gives the files beside it the same mode.
+        private_file(&path).map_err(failed)?;
+        let db = Connection::open(path).map_err(db_error)?;
+        db.busy_timeout(PATIENCE).map_err(db_error)?;
         db.pragma_update(None, "journal_mode", "WAL")
             .map_err(db_error)?;
         db.pragma_update(None, "foreign_keys", true)
             .map_err(db_error)?;
-        if version(&db)? == 0 {
-            db.execute_batch(&format!(
-                "BEGIN; {SCHEMA} PRAGMA user_version = {VERSION}; COMMIT;"
-            ))
-            .map_err(db_error)?;
-        }
-        Self::checked(db, folder)
+        Self::brought_up_to_date(db, folder)
     }
 
     /// Open an index that is there, to read it.
@@ -70,33 +73,50 @@ impl Library {
         }
         let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)
             .map_err(db_error)?;
-        db.busy_timeout(Duration::from_secs(30)).map_err(db_error)?;
-        db.pragma_update(None, "query_only", true)
+        db.busy_timeout(PATIENCE).map_err(db_error)?;
+        let library = Self::brought_up_to_date(db, folder)?;
+        library
+            .db
+            .pragma_update(None, "query_only", true)
             .map_err(db_error)?;
-        Self::checked(db, folder)
+        Ok(library)
     }
 
-    fn checked(db: Connection, folder: &Path) -> Result<Self, CliError> {
-        match version(&db)? {
-            VERSION => Ok(Library {
-                db,
-                folder: folder.to_path_buf(),
-            }),
-            v if v > VERSION => Err(CliError::Other(format!(
+    fn brought_up_to_date(db: Connection, folder: &Path) -> Result<Self, CliError> {
+        let had = version(&db)?;
+        if had < STEPS.len() {
+            let tx = write(&db)?;
+            // Another run may have done it while this one waited.
+            for (i, step) in STEPS.iter().enumerate().skip(version(&tx)?) {
+                tx.execute_batch(step).map_err(db_error)?;
+                tx.pragma_update(None, "user_version", i as i64 + 1)
+                    .map_err(db_error)?;
+            }
+            tx.commit().map_err(db_error)?;
+            index::resolve_if_stale(&db)?;
+        } else if had > STEPS.len() {
+            return Err(CliError::Other(format!(
                 "the index in {} was made by a newer tps",
                 folder.display()
             ))
-            .with_remedy("run `tps self-update`")),
-            v => Err(CliError::Other(format!(
-                "the index in {} has version {v}, which this tps cannot read",
-                folder.display()
-            ))),
+            .with_remedy("run `tps self-update`"));
         }
+        Ok(Library {
+            db,
+            folder: folder.to_path_buf(),
+        })
     }
 }
 
-fn version(db: &Connection) -> Result<i64, CliError> {
-    db.pragma_query_value(None, "user_version", |r| r.get(0))
+/// A transaction that holds the right to write from its start, so that what
+/// it reads is still so when it writes.
+pub fn write(db: &Connection) -> Result<Transaction<'_>, CliError> {
+    Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(db_error)
+}
+
+fn version(db: &Connection) -> Result<usize, CliError> {
+    db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+        .map(|v| usize::try_from(v).unwrap_or(usize::MAX))
         .map_err(db_error)
 }
 
@@ -108,4 +128,43 @@ fn private(folder: &Path) -> std::io::Result<()> {
         fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
     }
     Ok(())
+}
+
+/// The same for one file, made empty when it is not there. The folder can be
+/// one that others may look into.
+fn private_file(path: &Path) -> std::io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.append(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let file = options.mode(0o600).open(path)?;
+        if file.metadata()?.permissions().mode() & 0o077 != 0 {
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    #[cfg(not(unix))]
+    options.open(path)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_index_of_a_newer_tps_is_refused_and_one_opened_twice_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::create(dir.path()).unwrap();
+        index::set(&library.db, "kept", "yes").unwrap();
+        drop(library);
+        let again = Library::create(dir.path()).unwrap();
+        assert_eq!(version(&again.db).unwrap(), STEPS.len());
+        let kept = index::setting(&again.db, "kept").unwrap();
+        assert_eq!(kept.as_deref(), Some("yes"));
+        let newer = STEPS.len() as i64 + 1;
+        again.db.pragma_update(None, "user_version", newer).unwrap();
+        let refused = Library::open(dir.path()).err().unwrap();
+        assert!(refused.message().contains("newer"));
+    }
 }

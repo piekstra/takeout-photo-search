@@ -32,7 +32,12 @@ arrive: those already read are skipped, and a sidecar in one zip is matched to
 its photo in another.
 
 `--home-zone` is for photos that say nothing about their time zone. The place,
-the camera's own offset and the time in the file name come first.
+the camera's own offset and the time in the file name come first. It is
+remembered: `tps status` shows it, and naming another one replaces it.
+
+A zip that cannot be read is named and the others are still read; the exit code
+is then 1. Zips moved to another folder are recognized and not read again.
+`--forget-missing` takes out what was in zips that are gone.
 
 The index is one SQLite file in `~/.local/share/takeout-photo-search`
 (`--library` or `TPS_LIBRARY` names another folder). `--json` works on every

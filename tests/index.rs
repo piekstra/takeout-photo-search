@@ -115,7 +115,10 @@ fn a_damaged_zip_is_named_and_the_others_are_read() {
     two_zips(&e);
     let whole = fs::read(e.export().join("takeout-001.zip")).unwrap();
     fs::write(e.export().join("cut.zip"), &whole[..whole.len() / 2]).unwrap();
-    let report = e.index();
+    let export = e.export();
+    let ran = e.tps(&["--json", "index", export.to_str().unwrap()]);
+    assert_eq!(ran.code, 1);
+    let report: serde_json::Value = serde_json::from_str(&ran.stdout).unwrap();
     assert_eq!((&report["read"], &report["failed"]), (&2.into(), &1.into()));
     assert_eq!(report["warnings"][0]["archive"], "cut.zip");
 }
@@ -164,9 +167,83 @@ fn the_library_is_for_its_owner_only() {
     let e = Env::new();
     two_zips(&e);
     e.index();
-    let mode = fs::metadata(e.root.path().join("library"))
-        .unwrap()
-        .permissions()
-        .mode();
-    assert_eq!(mode & 0o077, 0);
+    let library = e.root.path().join("library");
+    let mode = |p: &std::path::Path| fs::metadata(p).unwrap().permissions().mode();
+    assert_eq!(mode(&library) & 0o077, 0);
+
+    // A folder that was there keeps its mode; the index in it is private.
+    let open = e.root.path().join("open");
+    fs::create_dir(&open).unwrap();
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).unwrap();
+    let (export, folder) = (e.export(), open.to_str().unwrap());
+    e.tps(&["--library", folder, "index", export.to_str().unwrap()]);
+    assert_eq!(mode(&open) & 0o777, 0o755);
+    assert_eq!(mode(&open.join("index.sqlite")) & 0o777, 0o600);
+}
+
+#[test]
+fn moved_zips_are_not_read_again_and_missing_ones_can_be_forgotten() {
+    let e = Env::new();
+    two_zips(&e);
+    e.index();
+    let elsewhere = e.root.path().join("elsewhere");
+    fs::rename(e.export(), &elsewhere).unwrap();
+    let missing = || e.tps(&["--json", "status"]).json()["archives_missing"].clone();
+    assert_eq!(missing(), 2);
+    let run = |more: &[&str]| {
+        let mut args = vec!["--json", "index", elsewhere.to_str().unwrap()];
+        args.extend(more);
+        e.tps(&args).json()
+    };
+    let report = run(&[]);
+    assert_eq!(
+        (&report["read"], &report["unchanged"]),
+        (&0.into(), &2.into())
+    );
+    assert_eq!(missing(), 0);
+
+    fs::remove_file(elsewhere.join("takeout-001.zip")).unwrap();
+    assert_eq!(run(&[])["items"], 2);
+    let report = run(&["--forget-missing"]);
+    assert_eq!(
+        (&report["forgotten"], &report["items"]),
+        (&1.into(), &1.into())
+    );
+}
+
+#[test]
+fn another_home_zone_changes_what_is_read_already() {
+    let e = Env::new();
+    e.zip(
+        "takeout-001.zip",
+        &[(format!("{YEAR}/IMG_20210203_120000.jpg"), PHOTO.to_vec())],
+    );
+    let export = e.export();
+    for (zone, taken) in [
+        ("Europe/Paris", "2021-02-03T12:00:00+01:00"),
+        ("Asia/Tokyo", "2021-02-03T12:00:00+09:00"),
+    ] {
+        let source = export.to_str().unwrap();
+        e.tps(&["--json", "index", source, "--home-zone", zone])
+            .json();
+        let v = e.tps(&["--json", "show", &id(PHOTO)]).json();
+        assert_eq!(v["taken"], taken);
+        assert_eq!(e.tps(&["--json", "status"]).json()["home_zone"], zone);
+    }
+}
+
+#[test]
+fn an_error_of_the_index_is_not_called_a_damaged_zip() {
+    let e = Env::new();
+    two_zips(&e);
+    e.index();
+    let db = rusqlite::Connection::open(e.root.path().join("library/index.sqlite")).unwrap();
+    db.execute_batch("DELETE FROM archives; DROP TABLE album_folders")
+        .unwrap();
+    drop(db);
+    let export = e.export();
+    let ran = e.tps(&["index", export.to_str().unwrap()]);
+    assert_eq!(ran.code, 1);
+    assert!(ran.stderr.contains("the index:"), "{}", ran.stderr);
+    assert!(!ran.stderr.contains("warning"), "{}", ran.stderr);
 }

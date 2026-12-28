@@ -51,10 +51,12 @@ it was.
 
 | Table | One row per | Holds |
 |---|---|---|
-| `archives` | zip | Source address, size, Drive id and md5 or file time, whether its directory and sidecars are read |
-| `members` | file in a zip | Archive, folder, name, offset, compressed size, method, item id |
-| `sidecars` | JSON sidecar | Folder, media name it is for, the fields used, the JSON itself |
-| `items` | photo or video | Everything derived: kind, time, zone, place, camera, size, hash |
+| `settings` | setting | The home zone; whether `items` is behind the rest |
+| `archives` | zip | Address, name, size, a stamp that changes when the file does, when it was read |
+| `members` | photo or video in a zip | Folder, name, item id, kind, CRC-32, size, compressed size, method, where it starts and ends |
+| `sidecars` | JSON sidecar | Folder, name, the title it is for, the JSON itself |
+| `album_folders` | album folder | Its title |
+| `items` | photo or video | Everything derived: kind, name, time, zone, position, place, caption, link, favorite, archived, trashed, the photo a motion video belongs to |
 | `item_albums`, `item_people` | membership, label | |
 | `facts` | scanned item | What only the file itself says; kept apart so `items` can be rebuilt from `sidecars` and `facts` at any time |
 | `frames` | video frame kept | Time, why (scene or interval), file |
@@ -63,6 +65,13 @@ it was.
 
 `items` is derived. A sidecar that arrives in a later zip changes the photo in
 an earlier one, because matching always runs over everything read so far.
+
+The tables are made in numbered steps, and `user_version` counts those an index
+has had. Opening an older index applies the rest. A step may remake what is
+derived; to what was read, scanned or described it only adds, so an upgrade
+never costs a pass. An index of a newer `tps` is refused with that reason.
+
+The tables of a pass (`facts`, `frames`, `texts`) come with that pass.
 
 **Sources of text**: `name`, `caption` (typed in Google Photos), `album`,
 `person`, `place`, `seen` (a model's description, per scene in a video), `said`
