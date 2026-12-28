@@ -246,7 +246,7 @@ fn answer(out: &[u8]) -> Result<Vec<Piece>, String> {
             text: text.to_string(),
             start_s: v["start_s"].as_f64().or(v["at_s"].as_f64()),
             end_s: v["end_s"].as_f64(),
-            score: None,
+            ..Piece::default()
         })
     };
     let pieces: Vec<Piece> = piece(&v)

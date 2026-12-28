@@ -61,9 +61,16 @@ pub enum Command {
     /// {"text": "…", "scenes": [{"start_s": 4, "end_s": 9, "text": "…"}]}.
     #[command(verbatim_doc_comment)]
     Describe(DescribeArgs),
-    /// Listen to the videos: where there is sound at all, and with
-    /// --speech-model what is said, all on this machine.
+    /// Listen to the videos: where there is sound at all, with --speech-model
+    /// what is said, with --kinds and --species what is heard. All of it on
+    /// this machine.
     Listen(ListenArgs),
+    /// The models for kinds of sound and for species, and which are downloaded;
+    /// `get` downloads one.
+    Models {
+        #[command(subcommand)]
+        command: Option<ModelsCommand>,
+    },
     /// Take the sound out of a video, whole or a part of it.
     Audio(AudioArgs),
     /// Take in descriptions, speech or sounds made elsewhere, one JSON object
@@ -503,6 +510,36 @@ pub struct ListenArgs {
     )]
     pub speech_score: f64,
 
+    /// Find kinds of sound, such as laughter, music or barking. Needs `tps
+    /// models get kinds`.
+    #[arg(long, help_heading = "Kinds of sound")]
+    pub kinds: bool,
+
+    /// Also name birds and other animals by their calls. Needs `tps models
+    /// get species` too.
+    #[arg(long, requires = "kinds", help_heading = "Kinds of sound")]
+    pub species: bool,
+
+    /// Keep a kind of sound from this score on, from 0 to 1.
+    #[arg(
+        long,
+        value_name = "SCORE",
+        value_parser = share,
+        default_value_t = 0.3,
+        help_heading = "Kinds of sound"
+    )]
+    pub kind_score: f64,
+
+    /// Keep a species from this score on.
+    #[arg(
+        long,
+        value_name = "SCORE",
+        value_parser = share,
+        default_value_t = 0.5,
+        help_heading = "Kinds of sound"
+    )]
+    pub species_score: f64,
+
     /// Quieter than this is silence, in decibels below the loudest possible.
     #[arg(
         long,
@@ -569,6 +606,17 @@ impl SoundFormat {
     }
 }
 
+#[derive(Subcommand, Debug)]
+pub enum ModelsCommand {
+    /// Download one, from huggingface.co. One that is there already is
+    /// checked, and replaced when it is damaged.
+    Get {
+        /// Which one.
+        #[arg(value_enum)]
+        name: ModelName,
+    },
+}
+
 /// A number from 0 to 1.
 fn share(typed: &str) -> Result<f64, String> {
     match typed.parse() {
@@ -582,4 +630,12 @@ fn decibels(typed: &str) -> Result<f64, String> {
         Ok(n) if (-200.0..=0.0).contains(&n) => Ok(n),
         _ => Err("it is a number from -200 to 0".into()),
     }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum ModelName {
+    /// Kinds of sound: laughter, music, barking and hundreds more (10 MB).
+    Kinds,
+    /// Birds and other animals by their calls (207 MB).
+    Species,
 }

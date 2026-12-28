@@ -138,7 +138,7 @@ fn what_is_said_is_found_with_its_time() {
     let found = &v["items"][0]["matches"][0];
     assert_eq!(
         (&found["start_s"], &found["score"]),
-        (&1.0.into(), &0.9.into())
+        (&2.0.into(), &0.9.into())
     );
     let v = e.tps(&["--json", "show", &id(&e, "tone")]).json();
     assert_eq!(v["said"][0]["model"], "ggml-invented.bin");
@@ -187,6 +187,27 @@ fn a_program_that_does_not_work_is_not_held_against_the_videos() {
         let v = listen(&answering(&e, &copies_fixture())).json();
         assert_eq!((&v["with_speech"], &v["left"]), (&videos.into(), &0.into()));
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn speech_from_elsewhere_is_not_written_down_again() {
+    let e = env();
+    let tone = id(&e, "tone");
+    let lines = e.root.path().join("lines");
+    let line = format!(r#"{{"id": "{tone}", "source": "said", "text": "Two lanterns"}}"#);
+    fs::write(&lines, line).unwrap();
+    assert_eq!(e.tps(&["import", lines.to_str().unwrap()]).code, 0);
+    let model = model(&e, "ggml-invented.bin");
+    let path = answering(&e, &copies_fixture());
+    let args = ["--json", "listen", "--speech-model", &model];
+    let v = e.tps_with(&[("PATH", &path)], &args).json();
+    assert_eq!(
+        (&v["with_sound"], &v["with_speech"]),
+        (&1.into(), &0.into())
+    );
+    let v = e.tps(&["--json", "show", &tone]).json();
+    assert_eq!(v["said"][0]["text"], "Two lanterns");
 }
 
 #[cfg(unix)]
@@ -256,4 +277,131 @@ fn the_sound_comes_out_whole_or_in_part() {
             .all(|f| !f.to_string_lossy().starts_with("aside-")),
         "{left:?}"
     );
+}
+
+/// An ONNX model of the shape of the real ones: from one row of samples the
+/// loudest of them, times a weight for each class.
+fn onnx(weights: &[f32]) -> Vec<u8> {
+    fn number(mut n: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        while n >= 0x80 {
+            out.push(n as u8 | 0x80);
+            n >>= 7;
+        }
+        out.push(n as u8);
+        out
+    }
+    let int = |field: u64, n: u64| [number(field << 3), number(n)].concat();
+    let part = |field: u64, bytes: &[u8]| {
+        [
+            &number(field << 3 | 2)[..],
+            &number(bytes.len() as u64),
+            bytes,
+        ]
+        .concat()
+    };
+    let text = |field: u64, s: &str| part(field, s.as_bytes());
+    let classes = weights.len() as u64;
+    let value = |name: &str, width: Vec<u8>| {
+        let shape = [part(1, &int(1, 1)), part(1, &width)].concat();
+        let tensor = [int(1, 1), part(2, &shape)].concat();
+        [text(1, name), part(2, &part(1, &tensor))].concat()
+    };
+    let node = |inputs: &[&str], output: &str, op: &str, more: Vec<u8>| {
+        let inputs: Vec<u8> = inputs.iter().flat_map(|i| text(1, i)).collect();
+        [inputs, text(2, output), text(4, op), more].concat()
+    };
+    let axes = part(5, &[text(1, "axes"), int(8, 1), int(20, 7)].concat());
+    let raw: Vec<u8> = weights.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let weights = [
+        int(1, 1),
+        int(1, classes),
+        int(2, 1),
+        text(8, "w"),
+        part(9, &raw),
+    ]
+    .concat();
+    let graph = [
+        part(1, &node(&["x"], "loudest", "ReduceMax", axes)),
+        part(1, &node(&["loudest", "w"], "y", "MatMul", Vec::new())),
+        text(2, "made"),
+        part(5, &weights),
+        part(11, &value("x", text(2, "n"))),
+        part(12, &value("y", int(1, classes))),
+    ]
+    .concat();
+    [int(1, 8), part(7, &graph), part(8, &int(2, 13))].concat()
+}
+
+#[test]
+fn what_is_heard_is_named() {
+    let e = env();
+    let listen = |more: &[&str]| e.tps(&[&["--json", "listen"], more].concat());
+    let missing = listen(&["--kinds"]);
+    assert_eq!(missing.code, 4);
+    assert!(
+        missing.stdout.contains("tps models get kinds"),
+        "{}",
+        missing.stdout
+    );
+    assert_eq!(listen(&["--species"]).code, 2);
+    assert_eq!(listen(&["--kinds", "--kind-score", "30"]).code, 2);
+    assert_eq!(e.tps(&["models", "get", "smells"]).code, 2);
+
+    // The tone's loudest sample is about a half.
+    let names = include_str!("../assets/sounds.txt");
+    let kinds: Vec<f32> = names
+        .lines()
+        .map(|n| f32::from(u8::from(n == "Bird")) * 1.8)
+        .collect();
+    let mut species = vec![0.0; 14_795];
+    species[100] = 100.0;
+    let models = e.root.path().join("library/models");
+    fs::create_dir_all(&models).unwrap();
+    fs::write(models.join("ced-mini.onnx"), onnx(&kinds)).unwrap();
+    fs::write(models.join("perch-v2.onnx"), onnx(&species)).unwrap();
+
+    // Without the species first, and with something heard from elsewhere.
+    let tone = id(&e, "tone");
+    let heard = |e: &Env| {
+        let v = e.tps(&["--json", "show", &tone]).json();
+        let all = v["heard"].as_array().cloned().unwrap_or_default();
+        let mut all: Vec<String> = all.iter().map(|h| h["model"].to_string()).collect();
+        all.sort();
+        all.join(" ")
+    };
+    assert_eq!(listen(&["--kinds"]).json()["with_named_sound"], 1);
+    assert_eq!(heard(&e), "\"ced-mini\"");
+    let v = listen(&["--kinds", "--species"]).json();
+    assert_eq!((&v["listened"], &v["left"]), (&2.into(), &0.into()));
+    assert_eq!(heard(&e), "\"ced-mini\" \"perch-v2\"");
+    // The kinds alone leave the species.
+    assert_eq!(listen(&["--kinds", "--again"]).json()["listened"], 2);
+    assert_eq!(heard(&e), "\"ced-mini\" \"perch-v2\"");
+    // Lines from elsewhere replace both, and no model is asked again.
+    let lines = e.root.path().join("lines");
+    let line = format!(r#"{{"id": "{tone}", "source": "heard", "text": "Rain", "model": "x"}}"#);
+    fs::write(&lines, line).unwrap();
+    let v = e.tps(&["--json", "import", lines.to_str().unwrap()]).json();
+    assert_eq!(v["replaced"]["heard"], 2);
+    assert_eq!(listen(&["--kinds", "--species"]).json()["listened"], 0);
+    assert_eq!(heard(&e), "\"x\"");
+
+    let v = listen(&["--kinds", "--species", "--again"]).json();
+    assert_eq!(
+        (&v["listened"], &v["with_named_sound"]),
+        (&2.into(), &1.into()),
+        "{v}"
+    );
+    // The one without sound is done as well.
+    assert_eq!(listen(&["--kinds"]).json()["listened"], 0);
+    let v = e.tps(&["--json", "show", &id(&e, "tone")]).json();
+    let heard = v["heard"].as_array().unwrap();
+    assert_eq!(heard.len(), 2, "{v}");
+    let by = |model: &str| heard.iter().find(|h| h["model"] == model).unwrap();
+    assert_eq!(by("ced-mini")["text"], "Bird");
+    assert_eq!(by("ced-mini")["start_s"], 0.0);
+    assert!(by("perch-v2")["score"].as_f64().unwrap() > 0.9);
+    let found = e.tps(&["search", "--heard", "bird", "--ids"]).stdout;
+    assert_eq!(found.trim(), id(&e, "tone"));
 }

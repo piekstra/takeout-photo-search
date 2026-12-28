@@ -9,8 +9,10 @@ mod filter;
 mod get;
 mod import;
 mod index;
+mod kinds;
 mod library;
 mod listen;
+mod models;
 mod moments;
 mod names;
 mod picture;
@@ -31,7 +33,7 @@ mod ziptoc;
 
 use pk_cli_core::CliError;
 
-use cli::{Cli, Command};
+use cli::{Cli, Command, ModelsCommand};
 use library::Library;
 use search::Label;
 
@@ -84,6 +86,16 @@ pub fn run(cli: &Cli) -> Result<Outcome, CliError> {
         Command::Listen(args) => {
             let library = Library::open_to_change(&folder()?)?;
             return listen::run(&library, args, json, cli.common.quiet);
+        }
+        Command::Models { command } => {
+            let at = folder()?;
+            match command {
+                None => models::list(&at.path, json),
+                Some(ModelsCommand::Get { name }) => {
+                    models::get(&at.path, *name, json, cli.common.quiet)?;
+                }
+            }
+            Ok(())
         }
         Command::Audio(args) => listen::audio(&Library::open(&folder()?)?, args, json),
         Command::Import(args) => import::run(&Library::open_to_change(&folder()?)?, args, json),

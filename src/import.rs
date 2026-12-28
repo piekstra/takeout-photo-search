@@ -12,7 +12,7 @@ use crate::cli::ImportArgs;
 use crate::library::{db_error, write, Library};
 use crate::texts::{self, Pass, Piece};
 
-type Found = (Pass, Option<String>, Vec<Piece>);
+type Found = (Pass, Vec<Piece>);
 
 pub fn run(library: &Library, args: &ImportArgs, json: bool) -> Result<(), CliError> {
     let from: Box<dyn BufRead> = if args.file.as_os_str() == "-" {
@@ -51,22 +51,22 @@ pub fn run(library: &Library, args: &ImportArgs, json: bool) -> Result<(), CliEr
             unknown += 1;
             continue;
         };
-        let (_, model, pieces) = found
+        let (_, pieces) = found
             .entry((item, pass.name()))
-            .or_insert_with(|| (pass, None, Vec::new()));
-        *model = v["model"].as_str().map(str::to_string).or(model.take());
+            .or_insert_with(|| (pass, Vec::new()));
         pieces.push(Piece {
             text: text.to_string(),
             start_s: v["start_s"].as_f64(),
             end_s: v["end_s"].as_f64(),
             score: v["score"].as_f64(),
+            model: v["model"].as_str().map(str::to_string),
         });
     }
     let tx = write(&library.db)?;
     let items = found.len();
     let mut kept = 0;
     let mut replaced: BTreeMap<&str, i64> = Pass::ALL.map(|p| (p.source(), 0)).into();
-    for ((item, _), (pass, model, pieces)) in found {
+    for ((item, _), (pass, pieces)) in found {
         let earlier: i64 = tx
             .prepare_cached("SELECT count(*) FROM texts WHERE item = ?1 AND source = ?2")
             .and_then(|mut q| q.query_row([&item, pass.source()], |r| r.get(0)))
@@ -76,7 +76,11 @@ pub fn run(library: &Library, args: &ImportArgs, json: bool) -> Result<(), CliEr
             continue;
         }
         *replaced.entry(pass.source()).or_default() += earlier;
-        texts::store(&tx, pass, &item, model.as_deref(), Ok(pieces))?;
+        if pass == Pass::Sounds {
+            // The lines stand for all that is heard.
+            texts::store(&tx, Pass::Species, &item, None, Ok(vec![]))?;
+        }
+        texts::store(&tx, pass, &item, None, Ok(pieces))?;
     }
     match args.dry_run {
         true => tx.rollback(),

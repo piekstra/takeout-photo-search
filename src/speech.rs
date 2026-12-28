@@ -16,7 +16,6 @@ pub const RATE: u32 = 16_000;
 /// Loading the model takes longer than a short video's speech, so files are
 /// given to it in groups.
 pub const GROUP: usize = 32;
-
 /// For one group.
 const MOST_TIME: Duration = Duration::from_secs(6 * 3_600);
 
@@ -39,17 +38,17 @@ pub fn transcribe(
     with: &Speech,
 ) -> Result<Vec<Result<Vec<Piece>, String>>, String> {
     let ran = hand_over(files, with);
-    let mut works = false;
+    let first: Vec<_> = files.iter().map(|f| read(f, with, &ran)).collect();
+    let mut works = first.iter().any(Result::is_ok);
     let mut out = Vec::new();
-    for f in files {
-        let mut said = read(f, with, &ran);
+    for (f, mut said) in files.iter().zip(first) {
         // One bad file can take the ones after it along.
         if said.is_err() && files.len() > 1 {
             let ran = hand_over(std::slice::from_ref(f), with);
             said = read(f, with, &ran);
         }
         if let (Err(why), false) = (&said, works) {
-            works = on_silence(f, with);
+            works = on_silence(f, with)?;
             if !works {
                 return Err(why.clone());
             }
@@ -59,13 +58,17 @@ pub fn transcribe(
     Ok(out)
 }
 
-/// Whether the program and the model work at all.
-fn on_silence(beside: &Path, with: &Speech) -> bool {
+/// Whether the program and the model work at all. To write nothing about a
+/// file without a voice in it is not to fail.
+fn on_silence(beside: &Path, with: &Speech) -> Result<bool, String> {
     let silence = [beside.with_file_name("silence.wav")];
-    let bytes = sound::silence(RATE, 2);
-    let written = std::fs::write(&silence[0], bytes).is_ok();
+    std::fs::write(&silence[0], sound::silence(RATE, 2))
+        .map_err(|e| format!("cannot write {}: {e}", silence[0].display()))?;
+    // What an earlier try said.
+    let _ = std::fs::remove_file(written_for(&silence[0]));
     let ran = hand_over(&silence, with);
-    written && ran.is_ok() && read(&silence[0], with, &ran).is_ok()
+    let nothing = !written_for(&silence[0]).exists();
+    Ok(ran.is_ok() && (nothing || read(&silence[0], with, &ran).is_ok()))
 }
 
 fn written_for(wav: &Path) -> PathBuf {
@@ -139,6 +142,7 @@ fn pieces(v: &Value, least: f64) -> Result<Vec<Piece>, String> {
             start_s: at("from"),
             end_s: at("to"),
             score,
+            model: None,
         });
     }
     Ok(out)
@@ -164,6 +168,7 @@ mod tests {
                 start_s: Some(1.0),
                 end_s: Some(6.0),
                 score: Some(0.9),
+                model: None,
             }]
         );
         assert_eq!(pieces(&v, 0.0).unwrap().len(), 2);

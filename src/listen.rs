@@ -1,6 +1,7 @@
 //! `tps listen`: where videos have sound, what is said, what is heard; and
 //! `tps audio`, which takes the sound out.
 
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -14,10 +15,12 @@ use crate::cli::{AudioArgs, ListenArgs};
 use crate::fetch::{batches, unpack_into, Aside, Scratch, Unread};
 use crate::filter::Filter;
 use crate::get::{locate, name_without_replacing, plain_name};
+use crate::kinds::{self, Ears, KINDS_RATE, SPECIES_RATE};
 use crate::library::{db_error, write, Library};
+use crate::models;
 use crate::scan::{each_in_parallel, pending, short_of_space, Pending};
 use crate::show;
-use crate::sound::{self, Loud};
+use crate::sound::{self, Loud, Wav};
 use crate::speech::{self, Speech};
 use crate::texts::{self, Pass};
 use crate::video;
@@ -28,7 +31,7 @@ const MOST_IN_BATCH: usize = 200;
 /// What was found in one video before anything is transcribed.
 struct Heard {
     loud: Vec<Loud>,
-    /// For whisper; none when there is nothing to hear.
+    /// For the models; none when there is nothing to hear.
     wav: Option<PathBuf>,
 }
 
@@ -71,19 +74,55 @@ pub fn run(
                 .into(),
         ));
     }
+    let mut ears = match args.kinds {
+        false => None,
+        true => {
+            let kinds = models::KINDS.there(&library.folder)?;
+            let species = match args.species {
+                true => Some(models::SPECIES.there(&library.folder)?),
+                false => None,
+            };
+            let scores = (args.kind_score as f32, args.species_score as f32);
+            let ears = Ears::new(&kinds, species.as_deref(), scores, args.pass.jobs());
+            Some(ears.map_err(CliError::Other)?)
+        }
+    };
+    let models_wanted = speech.is_some() || ears.is_some();
     let filter = Filter::new(&args.filter)?;
     if !quiet {
         for note in &filter.notes {
             eprintln!("{note}");
         }
     }
-    let mut undone = vec![Pass::Listen.undone(args.retry_failed)];
-    if speech.is_some() {
-        undone.push(Pass::Transcribe.undone(args.retry_failed));
-    }
+    let asked: Vec<Pass> = [
+        (Pass::Transcribe, speech.is_some()),
+        (Pass::Sounds, args.kinds),
+        (Pass::Species, args.species),
+    ]
+    .into_iter()
+    .filter_map(|(pass, asked)| asked.then_some(pass))
+    .collect();
     let undone = match args.again {
         true => "1".into(),
-        false => undone.join(" OR "),
+        false => [Pass::Listen]
+            .iter()
+            .chain(&asked)
+            .map(|p| p.undone(args.retry_failed))
+            .collect::<Vec<_>>()
+            .join(" OR "),
+    };
+    // Of the passes asked for, those an item needs. What it has from another
+    // run, or from an import, stays.
+    let needed = |db: &Connection, item: &str| -> Result<Vec<Pass>, CliError> {
+        let mut out = asked.clone();
+        if !args.again {
+            for p in &asked {
+                if !p.is_undone(db, item, args.retry_failed)? {
+                    out.retain(|o| o != p);
+                }
+            }
+        }
+        Ok(out)
     };
     let motion = if args.motion {
         ""
@@ -101,7 +140,9 @@ pub fn run(
     )?;
     let scratch = Scratch::new(library)?;
     let total = wanted.len();
-    let (mut done, mut failed, mut with_sound, mut with_speech) = (0, 0, 0, 0);
+    let (mut done, mut with_sound, mut with_speech, mut with_named) = (0, 0, 0, 0);
+    // A video can fail to be written down and to be named, and counts once.
+    let mut failed: HashSet<String> = HashSet::new();
     let mut told = Instant::now();
     let mut stopped = None;
     let mut unread = Unread::default();
@@ -116,38 +157,45 @@ pub fn run(
         let fetched = scratch.fetch(&batch);
         unread.note(&batch, &fetched);
         let work: Vec<_> = batch.iter().zip(&fetched.files).collect();
-        let mut to_transcribe: Vec<(String, PathBuf)> = Vec::new();
+        let mut to_hear: Vec<ToHear> = Vec::new();
         each_in_parallel(
             &work,
             args.pass.jobs(),
             |(_, path)| {
                 let path = path.as_ref().map_err(Clone::clone)?;
-                hear(path, args.floor, speech.is_some())
+                hear(path, args.floor, models_wanted)
             },
-            |(l, _), result| {
+            |(l, path), result| {
                 let tx = write(db)?;
+                let needed = needed(&tx, &l.item)?;
                 match result {
                     Ok(heard) => {
                         with_sound += usize::from(!heard.loud.is_empty());
                         store_loud(&tx, &l.item, &heard.loud)?;
                         texts::mark(&tx, Pass::Listen, &l.item, None, None)?;
-                        match heard.wav {
-                            Some(wav) => to_transcribe.push((l.item.clone(), wav)),
-                            None if speech.is_some() => {
-                                texts::store(&tx, Pass::Transcribe, &l.item, None, Ok(vec![]))?;
+                        if let (Some(wav), Ok(video)) = (heard.wav, path) {
+                            to_hear.push(ToHear {
+                                item: l.item.clone(),
+                                video: video.clone(),
+                                wav,
+                                loud: heard.loud,
+                                needed,
+                            });
+                        } else {
+                            for pass in needed {
+                                texts::store(&tx, pass, &l.item, None, Ok(vec![]))?;
                             }
-                            None => {}
                         }
                     }
                     Err(e) => {
-                        failed += 1;
+                        failed.insert(l.item.clone());
                         if !quiet {
                             eprintln!("{}: {e}", l.item);
                         }
                         texts::mark(&tx, Pass::Listen, &l.item, None, Some(&e))?;
-                        // Or it would be tried in every run for its speech.
-                        if speech.is_some() {
-                            texts::mark(&tx, Pass::Transcribe, &l.item, None, Some(&e))?;
+                        // Or it would be tried in every run for its speech and kinds.
+                        for pass in needed {
+                            texts::mark(&tx, pass, &l.item, None, Some(&e))?;
                         }
                     }
                 }
@@ -157,10 +205,14 @@ pub fn run(
         // Those that a program that does not work leaves to be done.
         let mut waiting = 0;
         if let Some(speech) = &speech {
+            let to_transcribe: Vec<&ToHear> = to_hear
+                .iter()
+                .filter(|h| h.needed.contains(&Pass::Transcribe))
+                .collect();
             waiting = to_transcribe.len();
             let model = file_name(speech.model);
             for group in to_transcribe.chunks(speech::GROUP) {
-                let files: Vec<PathBuf> = group.iter().map(|(_, f)| f.clone()).collect();
+                let files: Vec<PathBuf> = group.iter().map(|h| h.wav.clone()).collect();
                 let said = match speech::transcribe(&files, speech) {
                     Ok(said) => said,
                     // Not the videos' fault: they stay to be transcribed.
@@ -171,11 +223,16 @@ pub fn run(
                 };
                 waiting -= group.len();
                 let tx = write(db)?;
-                for ((item, _), result) in group.iter().zip(said) {
+                for (ToHear { item, loud, .. }, mut result) in group.iter().zip(said) {
+                    for p in result.iter_mut().flatten() {
+                        if let (Some(start), Some(end)) = (p.start_s, p.end_s) {
+                            p.start_s = Some(sound::heard_from(loud, start, end));
+                        }
+                    }
                     match &result {
                         Ok(p) => with_speech += usize::from(!p.is_empty()),
                         Err(e) => {
-                            failed += 1;
+                            failed.insert(item.clone());
                             if !quiet {
                                 eprintln!("{item}: {e}");
                             }
@@ -184,6 +241,36 @@ pub fn run(
                     texts::store(&tx, Pass::Transcribe, item, Some(&model), result)?;
                 }
                 tx.commit().map_err(db_error)?;
+            }
+        }
+        if let Some(ears) = &mut ears {
+            for h in &to_hear {
+                let species = h.needed.contains(&Pass::Species);
+                if !species && !h.needed.contains(&Pass::Sounds) {
+                    continue;
+                }
+                let (kinds, species) = match named_in(h, ears, species) {
+                    Ok(heard) => (Ok(heard.kinds), heard.species),
+                    Err(e) => (Err(e.clone()), Err(e)),
+                };
+                let mut named = false;
+                let tx = write(db)?;
+                for (pass, result) in [(Pass::Sounds, kinds), (Pass::Species, species)] {
+                    if !h.needed.contains(&pass) {
+                        continue;
+                    }
+                    match &result {
+                        Ok(p) => named |= !p.is_empty(),
+                        Err(e) => {
+                            if failed.insert(h.item.clone()) && !quiet {
+                                eprintln!("{}: {e}", h.item);
+                            }
+                        }
+                    }
+                    texts::store(&tx, pass, &h.item, None, result)?;
+                }
+                tx.commit().map_err(db_error)?;
+                with_named += usize::from(named);
             }
         }
         scratch.clear()?;
@@ -197,6 +284,7 @@ pub fn run(
         }
     }
     stopped = stopped.or(unread.why);
+    let failed = failed.len();
     let outcome = Outcome::of(failed + usize::from(stopped.is_some()));
     let mut report = json!({
         "listened": done,
@@ -208,6 +296,9 @@ pub fn run(
     if speech.is_some() {
         report["with_speech"] = json!(with_speech);
     }
+    if ears.is_some() {
+        report["with_named_sound"] = json!(with_named);
+    }
     if let Some(why) = stopped {
         report["stopped"] = json!(why);
     }
@@ -215,6 +306,9 @@ pub fn run(
         print!("{done} videos, {with_sound} with sound");
         if speech.is_some() {
             print!(", {with_speech} with speech");
+        }
+        if ears.is_some() {
+            print!(", {with_named} with a sound it can name");
         }
         println!("; {failed} failed, {} left", v["left"]);
         if let Some(why) = v["stopped"].as_str() {
@@ -224,13 +318,34 @@ pub fn run(
     Ok(outcome)
 }
 
+/// A video with something to hear, for the models.
+struct ToHear {
+    item: String,
+    video: PathBuf,
+    wav: PathBuf,
+    loud: Vec<Loud>,
+    needed: Vec<Pass>,
+}
+
+fn named_in(h: &ToHear, ears: &mut Ears, species: bool) -> Result<kinds::Heard, String> {
+    // whisper and this model want the same rate.
+    const { assert!(speech::RATE == KINDS_RATE) };
+    let finer = h.wav.with_extension("finer.wav");
+    let mut wav = Wav::open(&h.wav, KINDS_RATE)?;
+    // Only the parts it asks for: all of a long video would take much disk.
+    ears.listen(&mut wav, &h.loud, species, |start_s, length_s| {
+        sound::wav(&h.video, &finer, SPECIES_RATE, Some((start_s, length_s)))?;
+        Wav::open(&finer, SPECIES_RATE)?.part(0.0, length_s)
+    })
+}
+
 fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default()
 }
 
-fn hear(path: &Path, floor: f64, speech: bool) -> Result<Heard, String> {
+fn hear(path: &Path, floor: f64, keep: bool) -> Result<Heard, String> {
     let nothing = Heard {
         loud: Vec::new(),
         wav: None,
@@ -239,16 +354,15 @@ fn hear(path: &Path, floor: f64, speech: bool) -> Result<Heard, String> {
         return Ok(nothing);
     }
     let wav = path.with_extension("wav");
-    sound::wav(path, &wav, speech::RATE)?;
-    let file = File::open(&wav).map_err(|e| e.to_string())?;
-    let bytes = file.metadata().map_err(|e| e.to_string())?.len();
+    sound::wav(path, &wav, speech::RATE, None)?;
+    let mut sound = Wav::open(&wav, speech::RATE)?;
     let mut read = 0;
-    let samples = sound::samples(file)?.inspect(|_| read += 1);
+    let samples = sound.samples()?.inspect(|_| read += 1);
     let loud = sound::loud(samples, speech::RATE, floor);
-    if read < (bytes - sound::HEADER) / 2 {
+    if read < sound.count() {
         return Err("its sound could not be read to the end".into());
     }
-    if loud.is_empty() || !speech {
+    if loud.is_empty() || !keep {
         let _ = std::fs::remove_file(&wav);
         return Ok(Heard { loud, wav: None });
     }

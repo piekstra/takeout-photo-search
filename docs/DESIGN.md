@@ -15,7 +15,7 @@ is ever written, moved or deleted.
 | Store | One SQLite file with FTS5 | Portable, readable by anything, searched without a server |
 | Drive access | The `gdrv` command | It owns the Google sign-in, so `tps` holds no credential |
 | Video and sound | The `ffmpeg` and `ffprobe` commands | Every codec, no linking and no licence question for the binary |
-| Models | Commands the user plugs in, and local models with open licences | Nothing is sent anywhere unless the user configures it |
+| Models | Commands the user plugs in, and local models with open licences | Nothing is sent anywhere unless the user configures it. `tps models get` downloads the two for sound, from a fixed revision, against a known checksum, into `models/` in the library |
 
 ## Reading a zip without downloading it
 
@@ -116,9 +116,10 @@ tps moments               group scanned photos of one moment: --seconds
 tps describe              run your model command on photos and frames
 tps import <FILE>         descriptions, speech or sounds made elsewhere
 tps listen                where videos have sound; --speech-model for what is
-                          said; then search --with-sound --said
+                          said, --kinds and --species for what is heard;
+                          then search --with-sound --said --heard
 tps audio <ID>            a video's sound, whole or --from/--to, as wav, flac or m4a
-tps sounds                kinds of sound with a local model, with a score
+tps models                the models for kinds of sound; get downloads one
 tps mirror <DESTINATION>  the index and small copies to a Drive folder or a disk
 ```
 
@@ -136,8 +137,10 @@ request. `tps` ships the contract and a neutral example. The rubric, the model
 and the cost are the user's.
 
 **Import.** An item's lines replace its texts of the same source and set its row
-in `done`, so the pass for that source leaves it alone from then on. The model in
-both is what the lines say, or none.
+in `done`, so the pass for that source leaves it alone from then on. `listen` has a row for
+each of `listen`, `transcribe`, `sounds` and `species`, and does for a video only
+those that it still needs. The model
+is kept with each text, when its line names one.
 
 ## What the first version leaves out
 

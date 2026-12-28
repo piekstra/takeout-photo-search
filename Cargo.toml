@@ -34,6 +34,9 @@ pk-cli-selfupdate = { git = "https://github.com/piekstra/cli-common", tag = "v0.
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp", "tiff", "bmp"] }
 kamadak-exif = "0.6.2"
 tempfile = "3.27.0"
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls"] }
+sha2 = "0.11.3"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 
 [target.'cfg(unix)'.dependencies]
 # SIGPIPE back to its default, so `tps search … | head` ends quietly.
