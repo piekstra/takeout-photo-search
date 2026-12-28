@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 use crate::cli::IndexArgs;
 use crate::library::{db_error, write, Library};
+use crate::moments;
 use crate::names::{self, Kind, Sidecars};
 use crate::place::{self, gazetteer};
 use crate::source::{self, Archive, Span};
@@ -455,7 +456,7 @@ pub fn resolve_if_stale(db: &Connection) -> Result<(), CliError> {
     }
 }
 
-fn is_stale(db: &Connection) -> Result<bool, CliError> {
+pub fn is_stale(db: &Connection) -> Result<bool, CliError> {
     Ok(setting(db, STALE)?.as_deref() == Some("1") || derived_otherwise(db)?)
 }
 
@@ -597,6 +598,7 @@ pub fn resolve(db: &Connection, tell: bool) -> Result<(), CliError> {
     for (id, item) in &items {
         store_item(&tx, id, item, facts.get(id), &home_zone)?;
     }
+    moments::regroup(&tx)?;
     set(&tx, STALE, "0")?;
     set(&tx, DERIVED_WITH, &derivation())?;
     tx.commit().map_err(db_error)?;

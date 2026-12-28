@@ -8,6 +8,7 @@ mod filter;
 mod get;
 mod index;
 mod library;
+mod moments;
 mod names;
 mod picture;
 mod place;
@@ -68,6 +69,7 @@ pub fn run(cli: &Cli) -> Result<Outcome, CliError> {
             let library = Library::open_to_change(&folder()?)?;
             return scan::run(&library, args, json, cli.common.quiet);
         }
+        Command::Moments(args) => moments::run(&Library::open_to_change(&folder()?)?, args, json),
         Command::People => search::labels(&Library::open(&folder()?)?, Label::Person, json),
         Command::Albums => search::labels(&Library::open(&folder()?)?, Label::Album, json),
         Command::Status => show::status(&Library::open(&folder()?)?, json),

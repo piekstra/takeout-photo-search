@@ -11,8 +11,12 @@ use support::{Env, YEAR};
 
 /// A JPEG 600 by 300 pixels, red on the left and blue on the right.
 fn jpeg() -> Vec<u8> {
-    let im = RgbImage::from_fn(600, 300, |x, _| {
-        if x < 300 {
+    sized(600)
+}
+
+fn sized(width: u32) -> Vec<u8> {
+    let im = RgbImage::from_fn(width, width / 2, |x, _| {
+        if x < width / 2 {
             Rgb([200, 30, 30])
         } else {
             Rgb([30, 30, 200])
@@ -258,4 +262,43 @@ fn what_it_keeps_is_for_its_owner_only() {
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o077, 0, "{}", path.display());
     }
+}
+
+#[test]
+fn photos_of_one_moment_are_grouped() {
+    let e = Env::new();
+    let name = |s: u32| format!("{YEAR}/IMG_20210601_0930{s:02}.jpg");
+    e.zip(
+        "takeout-001.zip",
+        &[
+            (name(0), jpeg()),
+            (name(4), sized(500)),
+            (name(50), sized(400)),
+        ],
+    );
+    e.index();
+    e.tps(&["--json", "scan"]).json();
+    let early = e.tps(&["search", "--one-per-moment"]);
+    assert!(early.stderr.contains("tps moments"), "{}", early.stderr);
+    let v = e.tps(&["--json", "moments"]).json();
+    assert_eq!((&v["moments"], &v["photos"]), (&1.into(), &2.into()));
+
+    let ids = |args: &[&str]| {
+        let mut all = vec!["search", "--ids"];
+        all.extend(args);
+        e.tps(&all).stdout.lines().count()
+    };
+    assert_eq!(ids(&[]), 3);
+    assert_eq!(ids(&["--one-per-moment"]), 2);
+    // The group's first is not found, so its second stands for it.
+    assert_eq!(ids(&["--one-per-moment", "20210601_093004"]), 1);
+
+    // A photo that comes later joins without another `moments`.
+    e.zip("takeout-002.zip", &[(name(7), sized(300))]);
+    e.index();
+    assert_eq!(ids(&["--one-per-moment"]), 3, "not scanned yet");
+    e.tps(&["--json", "scan"]).json();
+    assert_eq!(ids(&[]), 4);
+    assert_eq!(ids(&["--one-per-moment"]), 2);
+    assert_eq!(e.tps(&["moments", "--look-distance", "65"]).code, 2);
 }

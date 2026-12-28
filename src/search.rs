@@ -7,6 +7,7 @@ use serde_json::{json, Map, Value};
 use crate::cli::SearchArgs;
 use crate::filter::Filter;
 use crate::library::{db_error, Library};
+use crate::moments;
 use crate::show;
 
 /// The most places one phrase is reported at in one video.
@@ -14,7 +15,15 @@ const MATCHES: usize = 5;
 
 pub fn run(library: &Library, args: &SearchArgs, json: bool, quiet: bool) -> Result<(), CliError> {
     let db = &library.db;
-    let filter = Filter::new(&args.filter)?;
+    let mut filter = Filter::new(&args.filter)?;
+    if args.one_per_moment {
+        filter.sql = one_per_moment(&mut filter);
+        if !moments::are_grouped(db)? {
+            filter
+                .notes
+                .push("photos are not grouped yet; run `tps moments` first".into());
+        }
+    }
     if !quiet {
         for note in &filter.notes {
             eprintln!("{note}");
@@ -78,6 +87,25 @@ pub fn run(library: &Library, args: &SearchArgs, json: bool, quiet: bool) -> Res
         }
     }
     Ok(())
+}
+
+/// Of each moment, the first photo that the filter itself finds: the group's
+/// first may be one it does not.
+fn one_per_moment(filter: &mut Filter) -> String {
+    let twice: Vec<_> = filter
+        .values
+        .iter()
+        .chain(&filter.values)
+        .cloned()
+        .collect();
+    filter.values = twice;
+    let sql = &filter.sql;
+    format!(
+        "({sql}) AND (items.id NOT IN (SELECT item FROM moments) OR items.id IN
+         (SELECT id FROM (SELECT items.id, row_number() OVER (PARTITION BY moments.moment
+          ORDER BY coalesce(items.taken_utc, unixepoch(items.taken_local)), items.id) AS nth
+          FROM items JOIN moments ON moments.item = items.id WHERE {sql}) WHERE nth = 1))"
+    )
 }
 
 /// Where the phrases were found, for those that say more than the item's own

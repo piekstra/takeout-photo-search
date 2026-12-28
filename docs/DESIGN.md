@@ -60,6 +60,7 @@ it was.
 | `item_albums`, `item_people` | membership, label | |
 | `facts` | scanned item | What only the file itself says; kept apart so `items` can be rebuilt from `sidecars` and `facts` at any time |
 | `frames` | video frame kept | Time, why (scene or interval), file |
+| `moments` | photo in a group of one moment | The id of the group's first photo. Derived with `items`, once `tps moments` has said how to group |
 | `texts` | piece of text | Item, source, text, start and end second, model, confidence |
 | `texts_fts` | | FTS5 over `texts` |
 
@@ -106,6 +107,8 @@ tps events                runs of photos close in time and place: --gap
 tps people, tps albums    the labels, and how many items have each
 tps get <ID>...           the original, by its offset
 tps scan                  read the files: hashes, small copies, video facts
+tps moments               group scanned photos of one moment: --gap
+                          --look-distance; then search --one-per-moment
 tps describe              run your model command on photos and scenes
 tps audio <ID>            a video's sound, whole or --from/--to, as wav, flac or m4a
 tps transcribe            speech to text with a local model
