@@ -4,6 +4,7 @@
 pub mod cli;
 mod events;
 mod filter;
+mod get;
 mod index;
 mod library;
 mod names;
@@ -55,6 +56,9 @@ pub fn run(cli: &Cli) -> Result<Outcome, CliError> {
         }
         Command::Events(args) => {
             events::run(&Library::open(&folder()?)?, args, json, cli.common.quiet)
+        }
+        Command::Get(args) => {
+            return get::run(&Library::open(&folder()?)?, args, json, cli.common.quiet);
         }
         Command::People => search::labels(&Library::open(&folder()?)?, Label::Person, json),
         Command::Albums => search::labels(&Library::open(&folder()?)?, Label::Album, json),

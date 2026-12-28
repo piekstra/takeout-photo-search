@@ -168,6 +168,22 @@ fn a_result_says_where_the_words_are() {
 }
 
 #[test]
+fn ids_are_all_of_them_unless_limited() {
+    let e = Env::new();
+    let photos: Vec<_> = (0..60)
+        .map(|i| (format!("{YEAR}/{i}.jpg"), format!("photo {i}").into_bytes()))
+        .collect();
+    e.zip("takeout-001.zip", &photos);
+    e.index();
+    let count = |args: &[&str]| e.tps(args).stdout.lines().count();
+    assert_eq!(count(&["search", "--ids"]), 60);
+    assert_eq!(count(&["search", "--ids", "--limit", "2"]), 2);
+    let v = e.tps(&["--json", "search"]).json();
+    let shown = v["items"].as_array().unwrap().len();
+    assert_eq!((shown, &v["total"]), (50, &json!(60)));
+}
+
+#[test]
 fn what_cannot_be_read_is_said() {
     let e = env();
     for (bad, why) in [

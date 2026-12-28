@@ -40,6 +40,9 @@ pub enum Command {
     Search(SearchArgs),
     /// Runs of photos and videos close together in time and place.
     Events(EventsArgs),
+    /// Copy originals out of the export. Only their own bytes are read, not
+    /// the whole zip.
+    Get(GetArgs),
     /// The face labels in the index, with how many items each has.
     People,
     /// The albums in the index, with how many items each has.
@@ -190,4 +193,16 @@ pub struct EventsArgs {
     /// Leave out events with fewer photos and videos.
     #[arg(long, value_name = "N", default_value_t = 2)]
     pub min: usize,
+}
+
+#[derive(Args, Debug)]
+pub struct GetArgs {
+    /// Ids, or the first characters of them; `-` reads ids from standard
+    /// input, as `tps search --ids` prints them.
+    #[arg(required = true, value_name = "ID")]
+    pub ids: Vec<String>,
+
+    /// The folder to write to.
+    #[arg(short, long, value_name = "FOLDER", default_value = ".")]
+    pub output: PathBuf,
 }

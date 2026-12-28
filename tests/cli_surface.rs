@@ -12,6 +12,7 @@ const COMMANDS: &[&[&str]] = &[
     &["index"],
     &["search"],
     &["events"],
+    &["get"],
     &["people"],
     &["albums"],
     &["status"],
