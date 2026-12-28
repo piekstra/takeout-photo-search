@@ -51,7 +51,10 @@ about a photo: its name, caption, albums, people and place. Words match by stem
 town everything within `--within` km of it.
 
 `get` reads only the wanted file's bytes out of its zip, checks them against the
-zip's checksum, and never replaces a file that is there.
+zip's checksum, and never replaces a file that is there. With `--json` each item
+has its `id`, `path`, `bytes` and `new`, which is false when the same file was
+there already; what was not fetched is in `failed`, with a `code` and a
+`message`.
 
 The index is one SQLite file in `~/.local/share/takeout-photo-search`
 (`--library` or `TPS_LIBRARY` names another folder). `--json` works on every

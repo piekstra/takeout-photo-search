@@ -2,12 +2,12 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, FileTimes};
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, BufWriter, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use pk_cli_core::{output, CliError};
-use rusqlite::Connection;
+use rusqlite::{Connection, Row};
 use serde_json::{json, Value};
 
 use crate::cli::GetArgs;
@@ -46,16 +46,16 @@ pub fn locate(db: &Connection, item: &str) -> Result<Vec<Located>, CliError> {
                 archive: Archive {
                     address: r.get(2)?,
                     name: r.get(3)?,
-                    size: r.get::<_, i64>(4)? as u64,
+                    size: unsigned(r, 4)?,
                     stamp: r.get(5)?,
                 },
                 span: Span {
-                    start: r.get::<_, i64>(6)? as u64,
-                    end: r.get::<_, i64>(7)? as u64,
+                    start: unsigned(r, 6)?,
+                    end: unsigned(r, 7)?,
                 },
                 packed: Packed {
                     crc: r.get(8)?,
-                    size: r.get::<_, i64>(9)? as u64,
+                    size: unsigned(r, 9)?,
                     packed: r.get::<_, i64>(10)? as u64,
                     method: r.get(11)?,
                 },
@@ -64,6 +64,16 @@ pub fn locate(db: &Connection, item: &str) -> Result<Vec<Located>, CliError> {
         .collect()
     })
     .map_err(db_error)
+}
+
+fn unsigned(r: &Row, column: usize) -> rusqlite::Result<u64> {
+    let n: i64 = r.get(column)?;
+    u64::try_from(n).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(column, n))
+}
+
+/// Why one item was not fetched, with a code that scripts can go by.
+fn failure(item: &str, code: &str, message: impl std::fmt::Display) -> Value {
+    json!({"id": item, "code": code, "message": message.to_string()})
 }
 
 pub fn run(
@@ -76,6 +86,11 @@ pub fn run(
     let mut wanted: Vec<String> = Vec::new();
     for id in &args.ids {
         if id == "-" {
+            if io::stdin().is_terminal() {
+                return Err(CliError::Usage(
+                    "`-` reads ids from standard input: tps search kite --ids | tps get -".into(),
+                ));
+            }
             let mut text = String::new();
             io::stdin()
                 .read_to_string(&mut text)
@@ -100,13 +115,14 @@ pub fn run(
                 .entry(one.archive.address.clone())
                 .or_default()
                 .push(one.clone()),
-            None => unreadable.push(json!({
-                "id": id,
-                "message": format!(
-                    "{} is not there any more",
-                    copies.first().map_or("its zip", |c| c.archive.address.as_str())
-                ),
-            })),
+            None => {
+                let zip = copies.first().map(|c| c.archive.address.as_str());
+                unreadable.push(failure(
+                    &id,
+                    "zip_gone",
+                    format!("{} is not there any more", zip.unwrap_or("its zip")),
+                ));
+            }
         }
     }
     let folder = &args.output;
@@ -120,9 +136,10 @@ pub fn run(
         located.sort_by_key(|l| l.span.start);
         let mut todo = Vec::new();
         for l in located {
-            match destination(folder, &l, &mut claimed)? {
-                Place::Held(path) => files.push(report(&l, &path, false)),
-                Place::New(path) => todo.push((l, path)),
+            match destination(folder, &l, &mut claimed) {
+                Ok(Place::Held(path)) => files.push(report(&l, &path, false)),
+                Ok(Place::New(path)) => todo.push((l, path)),
+                Err(why) => failed.push(failure(&l.item, "name_taken", why)),
             }
         }
         let spans: Vec<Span> = todo.iter().map(|(l, _)| l.span).collect();
@@ -134,14 +151,21 @@ pub fn run(
             let (l, path) = &todo[i];
             match write(from, l, path) {
                 Ok(()) => files.push(report(l, path, true)),
-                Err(e) => failed.push(json!({"id": l.item, "message": e.to_string()})),
+                Err(e) => {
+                    let code = match e.kind() {
+                        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof => "damaged",
+                        io::ErrorKind::AlreadyExists => "name_taken",
+                        _ => "not_written",
+                    };
+                    failed.push(failure(&l.item, code, e));
+                }
             }
             done = i + 1;
             Ok(())
         });
         if let Err(e) = read {
             for (l, _) in &todo[done..] {
-                failed.push(json!({"id": l.item, "message": e.message()}));
+                failed.push(failure(&l.item, "zip_unreadable", e.message()));
             }
         }
     }
@@ -154,16 +178,10 @@ pub fn run(
             );
         }
     }
-    if files.is_empty() && !failed.is_empty() {
-        return Err(CliError::Other(format!(
-            "none fetched: {}",
-            output::scalar(&failed[0]["message"])
-        )));
-    }
     let outcome = Outcome::of(failed.len());
     output::emit(
         json,
-        "fetched-list",
+        "get-report",
         json!({"items": files, "failed": failed}),
         |v| {
             for f in output::rows_of(v, "items") {
@@ -192,11 +210,7 @@ enum Place {
 /// The original name, or with the id in it when another file has that name,
 /// there already or earlier in this run (`claimed`, in lower case, since
 /// some file systems take `A.jpg` and `a.jpg` for one).
-fn destination(
-    folder: &Path,
-    l: &Located,
-    claimed: &mut HashSet<String>,
-) -> Result<Place, CliError> {
+fn destination(folder: &Path, l: &Located, claimed: &mut HashSet<String>) -> Result<Place, String> {
     // A name in a zip can be anything; only its last part is used.
     let name = l.name.rsplit(['/', '\\']).next().unwrap_or_default();
     let name = match name {
@@ -220,11 +234,11 @@ fn destination(
             Ok(_) => {}
         }
     }
-    Err(CliError::Other(format!(
+    Err(format!(
         "{} holds other files named {name} and {stem} {}{ext}",
         folder.display(),
         l.item
-    )))
+    ))
 }
 
 fn holds(path: &Path, member: Packed) -> bool {
@@ -237,9 +251,10 @@ fn holds(path: &Path, member: Packed) -> bool {
     same_size && sum().is_ok_and(|s| s == member.crc)
 }
 
-/// Unpack into a file beside the destination, renamed once it is whole.
+/// Unpack into a file beside the destination, which gets its name once it is
+/// whole. Another run at the same time has a file of its own.
 fn write(from: &mut dyn Read, l: &Located, path: &Path) -> io::Result<()> {
-    let part = path.with_file_name(format!(".{}.part", l.item));
+    let part = path.with_file_name(format!(".{}.{}.part", l.item, std::process::id()));
     let result = (|| {
         let mut to = BufWriter::new(File::create(&part)?);
         ziptoc::unpack(from, l.packed, &mut to)?;
@@ -250,10 +265,45 @@ fn write(from: &mut dyn Read, l: &Located, path: &Path) -> io::Result<()> {
             file.set_times(FileTimes::new().set_modified(at))?;
         }
         file.sync_all()?;
-        fs::rename(&part, path)
+        name_without_replacing(&part, path)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&part);
     }
     result
+}
+
+/// A file that came to be there since it was looked for stays too: unlike a
+/// rename, a link fails then.
+fn name_without_replacing(part: &Path, path: &Path) -> io::Result<()> {
+    match fs::hard_link(part, path) {
+        Ok(()) => fs::remove_file(part),
+        // Some disks have no links.
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists && path.symlink_metadata().is_err() => {
+            fs::rename(part, path)
+        }
+        Err(_) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("another {} has appeared; run this again", path.display()),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_that_appeared_meanwhile_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let (part, path) = (dir.path().join("part"), dir.path().join("a.jpg"));
+        fs::write(&part, "new").unwrap();
+        fs::write(&path, "theirs").unwrap();
+        let e = name_without_replacing(&part, &path).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&path).unwrap(), b"theirs");
+        fs::remove_file(&path).unwrap();
+        name_without_replacing(&part, &path).unwrap();
+        assert!(path.is_file() && !part.exists());
+    }
 }

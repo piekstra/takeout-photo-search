@@ -85,6 +85,22 @@ impl Env {
         }
     }
 
+    /// With `input` on standard input.
+    pub fn tps_reading(&self, input: &str, args: &[&str]) -> Ran {
+        let out = Command::cargo_bin("tps")
+            .expect("the binary builds")
+            .env("TPS_LIBRARY", self.root.path().join("library"))
+            .args(args)
+            .write_stdin(input)
+            .output()
+            .expect("the binary runs");
+        Ran {
+            code: out.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        }
+    }
+
     pub fn index(&self) -> Value {
         let export = self.export();
         self.tps(&["--json", "index", export.to_str().unwrap()])
