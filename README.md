@@ -121,6 +121,10 @@ takes the sound out of one video. Both need `ffmpeg` and `ffprobe`. `show` then
 lists the stretches of `sound`, what is `said` and what is `heard`, and `status`
 counts the videos listened to.
 
+`listen` reads each video. When that is slow, as from Google Drive, let `scan
+--keep-sound` put the sound aside (about 30 MB for an hour of video): `listen`
+then uses that.
+
 With `--kinds`, `listen` names kinds of sound in pieces of five seconds, and with
 `--species` also birds and other animals by their calls. Each has a score from 0
 to 1, shown in results. It says how sure the model is, not how likely it is to be

@@ -67,6 +67,19 @@ impl Scratch {
             .map_err(|e| CliError::Other(format!("cannot empty the scratch folder: {e}")))
     }
 
+    /// Copy in files that are kept, in place of unpacking them.
+    pub fn take(&self, kept: &[PathBuf]) -> Fetched {
+        let copy = |from: &PathBuf| {
+            let to = self.folder.join(from.file_name().unwrap_or_default());
+            fs::copy(from, &to).map(|_| to).map_err(|e| e.to_string())
+        };
+        Fetched {
+            files: kept.iter().map(copy).collect(),
+            stopped: None,
+            not_written: false,
+        }
+    }
+
     /// Unpack a batch, all of one archive.
     pub fn fetch(&self, batch: &[Located]) -> Fetched {
         unpack_into(&self.folder, batch)

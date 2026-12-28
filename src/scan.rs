@@ -19,6 +19,7 @@ use crate::index;
 use crate::library::{db_error, write, Library};
 use crate::names::{self, Kind};
 use crate::picture::{self, Camera};
+use crate::sound;
 use crate::video::{self, Choice, Probe};
 use crate::Outcome;
 
@@ -59,6 +60,14 @@ impl Fault {
             _ => self,
         }
     }
+}
+
+/// Where a video's sound is kept, with `--keep-sound`.
+pub fn sound_path(library: &Path, item: &str) -> PathBuf {
+    library
+        .join("sound")
+        .join(&item[..2])
+        .join(format!("{item}.m4a"))
 }
 
 /// Where the frames of a video are kept.
@@ -406,10 +415,16 @@ fn facts_of_video(
         side: args.small.max(args.frame_size).max(256),
     };
     let frames = video::frames(path, folder, probe.duration_s, choice)?;
-    let written = |to: PathBuf, jpeg: Vec<u8>| {
-        write_whole(&to, &jpeg)
+    let written = |to: PathBuf, bytes: Vec<u8>| {
+        write_whole(&to, &bytes)
             .map_err(|e| Fault::Here(format!("cannot write {}: {e}", to.display())))
     };
+    if args.keep_sound && probe.audio_codec.is_some() {
+        let made = path.with_extension("sound.m4a");
+        sound::keep(path, &made)?;
+        let bytes = fs::read(&made).map_err(|e| e.to_string())?;
+        written(sound_path(library, &l.item), bytes)?;
+    }
     let new = new_frames(library, &l.item);
     // What a run that was killed left.
     if new.exists() {

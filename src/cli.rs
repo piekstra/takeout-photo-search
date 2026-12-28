@@ -364,6 +364,11 @@ pub struct ScanArgs {
     #[arg(long)]
     pub retry_failed: bool,
 
+    /// Keep each video's sound too, about 30 MB an hour, so that `tps listen`
+    /// does not have to read the video again.
+    #[arg(long, help_heading = "Videos")]
+    pub keep_sound: bool,
+
     /// Also read again what is scanned already or could not be read, such as
     /// for small copies of another size.
     #[arg(long)]

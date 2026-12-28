@@ -74,6 +74,29 @@ fn where_there_is_sound_is_found() {
     assert_eq!(e.tps(&["--json", "listen"]).json()["listened"], 0);
 }
 
+#[test]
+fn kept_sound_is_listened_to_without_the_video() {
+    let e = env();
+    let v = e.tps(&["--json", "scan", "--keep-sound"]).json();
+    assert_eq!((&v["scanned"], &v["failed"]), (&2.into(), &0.into()));
+    let tone = id(&e, "tone");
+    let kept = e.root.path().join("library/sound").join(&tone[..2]);
+    assert!((length(&kept.join(format!("{tone}.m4a"))) - 6.0).abs() < 0.2);
+    // The zip is there but its bytes are not the video's any more.
+    let zip = e.export().join("takeout-001.zip");
+    let (times, size) = (fs::metadata(&zip).unwrap(), fs::read(&zip).unwrap().len());
+    fs::write(&zip, vec![0; size]).unwrap();
+    let file = fs::File::options().write(true).open(&zip).unwrap();
+    file.set_modified(times.modified().unwrap()).unwrap();
+    // So only the one without kept sound fails.
+    let v = e.tps(&["--json", "listen"]).partial();
+    assert_eq!(
+        (&v["with_sound"], &v["failed"]),
+        (&1.into(), &1.into()),
+        "{v}"
+    );
+}
+
 /// A stand-in for whisper.cpp's program, so that the test needs no model; the
 /// PATH that finds it.
 #[cfg(unix)]

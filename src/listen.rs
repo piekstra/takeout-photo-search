@@ -14,11 +14,11 @@ use serde_json::json;
 use crate::cli::{AudioArgs, ListenArgs};
 use crate::fetch::{batches, unpack_into, Aside, Scratch, Unread};
 use crate::filter::Filter;
-use crate::get::{locate, name_without_replacing, plain_name};
+use crate::get::{locate, name_without_replacing, plain_name, Located};
 use crate::kinds::{self, Ears, KINDS_RATE, SPECIES_RATE};
 use crate::library::{db_error, write, Library};
 use crate::models;
-use crate::scan::{each_in_parallel, pending, short_of_space, Pending};
+use crate::scan::{each_in_parallel, pending, short_of_space, sound_path, Pending};
 use crate::show;
 use crate::sound::{self, Loud, Wav};
 use crate::speech::{self, Speech};
@@ -146,15 +146,25 @@ pub fn run(
     let mut told = Instant::now();
     let mut stopped = None;
     let mut unread = Unread::default();
-    for batch in batches(wanted, args.pass.scratch_bytes(), MOST_IN_BATCH) {
-        if unread.skips(&batch) {
+    let folder = library.folder.as_path();
+    let is_kept = |l: &Located| sound_path(folder, &l.item).is_file();
+    let (kept, others): (Vec<_>, Vec<_>) = wanted.into_iter().partition(is_kept);
+    let kept = kept.chunks(MOST_IN_BATCH).map(|b| (true, b.to_vec()));
+    let others = batches(others, args.pass.scratch_bytes(), MOST_IN_BATCH);
+    for (kept, batch) in kept.chain(others.into_iter().map(|b| (false, b))) {
+        if !kept && unread.skips(&batch) {
             continue;
         }
         if let Some(why) = short_of_space(library, &args.pass, &batch) {
             stopped = Some(why);
             break;
         }
-        let fetched = scratch.fetch(&batch);
+        let fetched = if kept {
+            let paths: Vec<_> = batch.iter().map(|l| sound_path(folder, &l.item)).collect();
+            scratch.take(&paths)
+        } else {
+            scratch.fetch(&batch)
+        };
         unread.note(&batch, &fetched);
         let work: Vec<_> = batch.iter().zip(&fetched.files).collect();
         let mut to_hear: Vec<ToHear> = Vec::new();
@@ -350,7 +360,7 @@ fn hear(path: &Path, floor: f64, keep: bool) -> Result<Heard, String> {
         loud: Vec::new(),
         wav: None,
     };
-    if video::probe(path)?.audio_codec.is_none() {
+    if sound::codec(path)?.is_none() {
         return Ok(nothing);
     }
     let wav = path.with_extension("wav");
