@@ -53,6 +53,31 @@ pub fn extract(
     run("ffmpeg", &args).map(|_| ())
 }
 
+/// The codec of a file's sound, or None without any.
+pub fn codec(of: &Path) -> Result<Option<String>, String> {
+    let mut args: Vec<OsString> = ["-v", "error", "-select_streams", "a:0"]
+        .map(Into::into)
+        .to_vec();
+    args.extend(["-show_entries", "stream=codec_name", "-of", "csv=p=0"].map(OsString::from));
+    args.push(of.into());
+    let said = run("ffprobe", &args)?;
+    let name = String::from_utf8_lossy(&said).trim().to_string();
+    Ok(Some(name).filter(|n| !n.is_empty()))
+}
+
+/// Keep a video's sound for `listen`: small, and good enough for every model
+/// it uses.
+pub fn keep(video: &Path, to: &Path) -> Result<(), String> {
+    let mut args: Vec<OsString> = ["-nostdin", "-v", "error", "-y", "-i"]
+        .map(Into::into)
+        .to_vec();
+    args.push(video.into());
+    args.extend(["-map", "0:a:0", "-vn", "-map_metadata", "-1"].map(OsString::from));
+    args.extend(["-ac", "1", "-ar", "32000", "-c:a", "aac", "-b:a", "64k"].map(OsString::from));
+    args.push(to.into());
+    run("ffmpeg", &args).map(|_| ())
+}
+
 /// Write a video's sound, or a part of it with its start and length, to a wav
 /// file of one channel at `rate`. It goes to disk, since the sound of a long
 /// video takes hundreds of megabytes.

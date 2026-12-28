@@ -19,6 +19,7 @@ use crate::index;
 use crate::library::{db_error, write, Library};
 use crate::names::{self, Kind};
 use crate::picture::{self, Camera};
+use crate::sound;
 use crate::video::{self, Choice, Probe};
 use crate::Outcome;
 
@@ -61,6 +62,14 @@ impl Fault {
     }
 }
 
+/// Where a video's sound is kept, with `--keep-sound`.
+pub fn sound_path(library: &Path, item: &str) -> PathBuf {
+    library
+        .join("sound")
+        .join(&item[..2])
+        .join(format!("{item}.m4a"))
+}
+
 /// Where the frames of a video are kept.
 pub fn frames_folder(library: &Path, item: &str) -> PathBuf {
     library.join("frames").join(&item[..2]).join(item)
@@ -94,6 +103,9 @@ struct Facts {
     look: Option<u64>,
     video: Option<Probe>,
     frames: Vec<(i64, &'static str)>,
+    /// Why its sound is not kept, though that was asked. `listen` then reads
+    /// the video.
+    sound_lost: Option<String>,
 }
 
 pub fn run(
@@ -161,7 +173,7 @@ pub fn run(
     let scratch = Scratch::new(library)?;
     let folder = library.folder.as_path();
     let total = wanted.len();
-    let (mut scanned, mut failed) = (0, 0);
+    let (mut scanned, mut failed, mut sounds_lost) = (0, 0, 0);
     let mut told = Instant::now();
     let mut stopped = None;
     let mut unread = Unread::default();
@@ -169,7 +181,7 @@ pub fn run(
         if unread.skips(&batch) {
             continue;
         }
-        if let Some(why) = short_of_space(library, &args.pass, &batch) {
+        if let Some(why) = short_of_space(library, &args.pass, unpacked(&batch)) {
             stopped = Some(why);
             break;
         }
@@ -187,6 +199,12 @@ pub fn run(
                 let result = match result.map_err(|e| e.or_full(folder)) {
                     Ok(facts) => {
                         scanned += 1;
+                        if let Some(why) = &facts.sound_lost {
+                            sounds_lost += 1;
+                            if !quiet {
+                                eprintln!("{}: its sound is not kept: {why}", l.item);
+                            }
+                        }
                         Ok(facts)
                     }
                     Err(Fault::Item(why)) => {
@@ -233,6 +251,9 @@ pub fn run(
         "left": all - gone - scanned - failed,
         "zips_gone": gone,
     });
+    if args.keep_sound {
+        report["sounds_not_kept"] = json!(sounds_lost);
+    }
     if left_out > 0 {
         report["videos_left_out"] = json!(left_out);
     }
@@ -314,10 +335,14 @@ pub fn pending(
     Ok(Pending { wanted, gone, all })
 }
 
-/// Why the next batch must not be fetched, if so.
-pub fn short_of_space(library: &Library, pass: &PassArgs, batch: &[Located]) -> Option<String> {
+/// What a batch takes once it is unpacked.
+pub fn unpacked(batch: &[Located]) -> u64 {
+    batch.iter().map(|l| l.packed.size).sum()
+}
+
+/// Why the next batch, which needs so many bytes, must not be fetched, if so.
+pub fn short_of_space(library: &Library, pass: &PassArgs, needs: u64) -> Option<String> {
     let free = free_bytes(&library.folder)?;
-    let needs: u64 = batch.iter().map(|l| l.packed.size).sum();
     (free < needs.saturating_add(pass.keep_free_bytes())).then(|| {
         format!(
             "{} GB is free, and --keep-free asks for {} GB",
@@ -406,8 +431,8 @@ fn facts_of_video(
         side: args.small.max(args.frame_size).max(256),
     };
     let frames = video::frames(path, folder, probe.duration_s, choice)?;
-    let written = |to: PathBuf, jpeg: Vec<u8>| {
-        write_whole(&to, &jpeg)
+    let written = |to: PathBuf, bytes: Vec<u8>| {
+        write_whole(&to, &bytes)
             .map_err(|e| Fault::Here(format!("cannot write {}: {e}", to.display())))
     };
     let new = new_frames(library, &l.item);
@@ -437,16 +462,36 @@ fn facts_of_video(
         let jpeg = picture::small(&sheet, args.small)?;
         written(small_path(library, &l.item), jpeg)?;
     }
+    let mut sound_lost = None;
+    if args.keep_sound && probe.audio_codec.is_some() {
+        let made = path.with_extension("sound.m4a");
+        match sound::keep(path, &made) {
+            // Moved, so that a run that is killed leaves nothing beside it.
+            Ok(()) => put(&made, &sound_path(library, &l.item))
+                .map_err(|e| Fault::Here(format!("cannot keep its sound: {e}")))?,
+            Err(why) => {
+                let _ = fs::remove_file(&made);
+                sound_lost = Some(why);
+            }
+        }
+    }
     Ok(Facts {
         camera: probe.camera.clone(),
         size: Some((probe.width, probe.height)),
         look,
         video: Some(probe),
+        sound_lost,
         frames: match args.frame_size {
             0 => Vec::new(),
             _ => frames.iter().map(|f| (f.at_ms, f.why)).collect(),
         },
     })
+}
+
+/// Move a file to a folder of the same disk that may not be there yet.
+fn put(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to.parent().unwrap_or(Path::new(".")))?;
+    fs::rename(from, to)
 }
 
 /// Write a file so that it is there whole or not at all.

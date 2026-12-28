@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::io::{self, Read};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -130,12 +130,34 @@ pub fn same_file(a: &str, b: &str) -> bool {
 /// Set once gdrv could not get at the sign-in. Asking again could raise a
 /// dialog of the system each time, so nothing more is asked in this run.
 static REFUSED: OnceLock<String> = OnceLock::new();
+/// After so many questions in a row that Drive did not answer, no more are
+/// asked either: each can take minutes. A read that broke off after it brought
+/// something is an answer.
+const MOST_UNANSWERED: u32 = 2;
+static UNANSWERED: AtomicU32 = AtomicU32::new(0);
 
-fn refused() -> Result<(), CliError> {
-    match REFUSED.get() {
-        Some(why) => Err(sign_in(why)),
-        None => Ok(()),
+/// Whether Drive is not asked any more in this run.
+pub fn is_off() -> bool {
+    REFUSED.get().is_some() || UNANSWERED.load(Ordering::Relaxed) >= MOST_UNANSWERED
+}
+
+/// Ask Drive something, unless it is off.
+fn asking<T>(question: impl FnOnce() -> Result<T, CliError>) -> Result<T, CliError> {
+    if let Some(why) = REFUSED.get() {
+        return Err(sign_in(why));
     }
+    if is_off() {
+        let why = "Google Drive did not answer, and is not asked again in this run";
+        return Err(CliError::Upstream(why.into()));
+    }
+    let answer = question();
+    match &answer {
+        Err(e) if matches!(e.base(), CliError::Upstream(_)) => {
+            UNANSWERED.fetch_add(1, Ordering::Relaxed);
+        }
+        _ => UNANSWERED.store(0, Ordering::Relaxed),
+    }
+    answer
 }
 
 fn sign_in(why: &str) -> CliError {
@@ -175,7 +197,10 @@ fn failure(code: Option<i32>, said: &str) -> CliError {
 
 /// One JSON document.
 fn ask(args: &[&str]) -> Result<Value, CliError> {
-    refused()?;
+    asking(|| ask_now(args))
+}
+
+fn ask_now(args: &[&str]) -> Result<Value, CliError> {
     let out = tool::output(PROGRAM, args, MOST_TIME).map_err(|e| cannot_run(&e))?;
     if !out.status.success() {
         // With --json the error is a document on standard output.
@@ -207,7 +232,20 @@ pub fn read_each(
     spans: &[Span],
     each: &mut dyn FnMut(usize, &mut dyn Read) -> Result<(), CliError>,
 ) -> Result<(), CliError> {
-    refused()?;
+    let brought = AtomicBool::new(false);
+    let result = asking(|| read_now(archive, spans, each, &brought));
+    if brought.into_inner() {
+        UNANSWERED.store(0, Ordering::Relaxed);
+    }
+    result
+}
+
+fn read_now(
+    archive: &Archive,
+    spans: &[Span],
+    each: &mut dyn FnMut(usize, &mut dyn Read) -> Result<(), CliError>,
+    brought: &AtomicBool,
+) -> Result<(), CliError> {
     let address = of_file(&archive.address)
         .ok_or_else(|| CliError::Other(format!("{} is no address in Drive", archive.address)))?;
     let requests = requests(spans);
@@ -252,6 +290,7 @@ pub fn read_each(
         let mut stdout = Waiting {
             from: stdout,
             since,
+            brought,
         };
         // An error of this means gdrv ended; its exit code says why.
         tool::feed(stdin, lines.into_bytes());
@@ -275,6 +314,7 @@ pub fn read_each(
         let said = said.join().unwrap_or_default();
         let status = status.map_err(|e| CliError::Other(format!("cannot run {PROGRAM}: {e}")))?;
         if silent.load(Ordering::Relaxed) {
+            brought.store(false, Ordering::Relaxed);
             return Err(CliError::Upstream(format!(
                 "{PROGRAM} brought nothing for {most_silence_s} s"
             )));
@@ -308,6 +348,8 @@ fn ends_by_itself(child: &Mutex<Child>) -> bool {
 struct Waiting<'a, R> {
     from: R,
     since: &'a Mutex<Option<Instant>>,
+    /// Whether anything came.
+    brought: &'a AtomicBool,
 }
 
 impl<R: Read> Read for Waiting<'_, R> {
@@ -316,6 +358,9 @@ impl<R: Read> Read for Waiting<'_, R> {
         set(Some(Instant::now()));
         let n = self.from.read(to);
         set(None);
+        if matches!(n, Ok(n) if n > 0) {
+            self.brought.store(true, Ordering::Relaxed);
+        }
         n
     }
 }

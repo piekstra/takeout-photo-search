@@ -12,5 +12,7 @@ your user only. After `tps listen --speech-model` it also holds what is said in
 your videos, word for word. The sound that `listen` and `audio` work on lies in
 the library folder, also readable by your user only, and is deleted after each
 batch; what a killed run leaves goes with the next run, or after a day.
+`scan --keep-sound` keeps the sound of each video in `sound/` in the library until
+you delete it.
 
 Only the latest release gets fixes.

@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use pk_cli_core::CliError;
 
+use crate::drive;
 use crate::get::Located;
 use crate::library::Library;
 use crate::names;
@@ -65,6 +66,19 @@ impl Scratch {
         fs::remove_dir_all(&self.folder)
             .and_then(|()| fs::create_dir_all(&self.folder))
             .map_err(|e| CliError::Other(format!("cannot empty the scratch folder: {e}")))
+    }
+
+    /// Copy in files that are kept, in place of unpacking them.
+    pub fn take(&self, kept: &[PathBuf]) -> Fetched {
+        let copy = |from: &PathBuf| {
+            let to = self.folder.join(from.file_name().unwrap_or_default());
+            fs::copy(from, &to).map(|_| to).map_err(|e| e.to_string())
+        };
+        Fetched {
+            files: kept.iter().map(copy).collect(),
+            stopped: None,
+            not_written: false,
+        }
     }
 
     /// Unpack a batch, all of one archive.
@@ -132,7 +146,7 @@ impl Drop for Scratch {
 #[derive(Default)]
 pub struct Unread {
     addresses: Vec<String>,
-    /// Drive did not take the sign-in: none of its archives can be read.
+    /// Drive is not asked any more: none of its archives can be read.
     refused: bool,
     /// This disk cannot be written.
     not_written: bool,
@@ -146,7 +160,7 @@ impl Unread {
         let Some(e) = &fetched.stopped else { return };
         self.addresses
             .extend(batch.first().map(|l| l.archive.address.clone()));
-        self.refused |= e.is_auth();
+        self.refused |= e.is_auth() || drive::is_off();
         self.not_written |= fetched.not_written;
         self.why = Some(e.message().to_string());
     }

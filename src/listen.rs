@@ -1,24 +1,24 @@
 //! `tps listen`: where videos have sound, what is said, what is heard; and
 //! `tps audio`, which takes the sound out.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use pk_cli_core::{output, CliError};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::json;
 
 use crate::cli::{AudioArgs, ListenArgs};
 use crate::fetch::{batches, unpack_into, Aside, Scratch, Unread};
 use crate::filter::Filter;
-use crate::get::{locate, name_without_replacing, plain_name};
+use crate::get::{locate, name_without_replacing, plain_name, Located};
 use crate::kinds::{self, Ears, KINDS_RATE, SPECIES_RATE};
 use crate::library::{db_error, write, Library};
 use crate::models;
-use crate::scan::{each_in_parallel, pending, short_of_space, Pending};
+use crate::scan::{each_in_parallel, pending, short_of_space, sound_path, unpacked, Pending};
 use crate::show;
 use crate::sound::{self, Loud, Wav};
 use crate::speech::{self, Speech};
@@ -146,18 +146,43 @@ pub fn run(
     let mut told = Instant::now();
     let mut stopped = None;
     let mut unread = Unread::default();
-    for batch in batches(wanted, args.pass.scratch_bytes(), MOST_IN_BATCH) {
-        if unread.skips(&batch) {
+    let folder = library.folder.as_path();
+    let is_kept = |l: &Located| sound_path(folder, &l.item).is_file();
+    let (kept, others): (Vec<_>, Vec<_>) = wanted.into_iter().partition(is_kept);
+    let from_zips = |wanted: Vec<Located>| {
+        let batches = batches(wanted, args.pass.scratch_bytes(), MOST_IN_BATCH);
+        batches.into_iter().map(|b| (false, unpacked(&b), b))
+    };
+    let mut sizes = Vec::new();
+    for l in &kept {
+        sizes.push(size_as_sound(db, folder, l)?);
+    }
+    // Each with whether it is of kept sound, and the bytes it needs.
+    let mut queue: VecDeque<(bool, u64, Vec<Located>)> =
+        in_groups(kept, &sizes, args.pass.scratch_bytes(), MOST_IN_BATCH)
+            .into_iter()
+            .map(|(needs, b)| (true, needs, b))
+            .chain(from_zips(others))
+            .collect();
+    while let Some((kept, needs, batch)) = queue.pop_front() {
+        if !kept && unread.skips(&batch) {
             continue;
         }
-        if let Some(why) = short_of_space(library, &args.pass, &batch) {
+        if let Some(why) = short_of_space(library, &args.pass, needs) {
             stopped = Some(why);
             break;
         }
-        let fetched = scratch.fetch(&batch);
+        let fetched = if kept {
+            let paths: Vec<_> = batch.iter().map(|l| sound_path(folder, &l.item)).collect();
+            scratch.take(&paths)
+        } else {
+            scratch.fetch(&batch)
+        };
         unread.note(&batch, &fetched);
         let work: Vec<_> = batch.iter().zip(&fetched.files).collect();
         let mut to_hear: Vec<ToHear> = Vec::new();
+        // Kept sound that is damaged: the video still has it.
+        let mut again: Vec<Located> = Vec::new();
         each_in_parallel(
             &work,
             args.pass.jobs(),
@@ -166,6 +191,10 @@ pub fn run(
                 hear(path, args.floor, models_wanted)
             },
             |(l, path), result| {
+                if kept && result.is_err() {
+                    again.push((*l).clone());
+                    return Ok(());
+                }
                 let tx = write(db)?;
                 let needed = needed(&tx, &l.item)?;
                 match result {
@@ -274,7 +303,8 @@ pub fn run(
             }
         }
         scratch.clear()?;
-        done += work.len() - waiting;
+        done += work.len() - waiting - again.len();
+        queue.extend(from_zips(again));
         if stopped.is_some() {
             break;
         }
@@ -318,6 +348,37 @@ pub fn run(
     Ok(outcome)
 }
 
+/// What kept sound takes while it is listened to: its copy, and the wav made of
+/// it, which is much larger.
+fn size_as_sound(db: &Connection, library: &Path, l: &Located) -> Result<u64, CliError> {
+    let copy = std::fs::metadata(sound_path(library, &l.item)).map_or(0, |m| m.len());
+    let length_s: Option<f64> = db
+        .prepare_cached("SELECT duration_s FROM facts WHERE item = ?1")
+        .and_then(|mut q| q.query_row([&l.item], |r| r.get(0)).optional())
+        .map_err(db_error)?
+        .flatten();
+    let wav = length_s.map_or(l.packed.size, |s| {
+        (s * f64::from(speech::RATE) * 2.0) as u64
+    });
+    Ok(copy + wav)
+}
+
+/// In groups of at most `limit` bytes and `most` elements, each with its size.
+/// One that is larger is a group of its own.
+fn in_groups<T>(all: Vec<T>, sizes: &[u64], limit: u64, most: usize) -> Vec<(u64, Vec<T>)> {
+    let mut out: Vec<(u64, Vec<T>)> = Vec::new();
+    for (one, size) in all.into_iter().zip(sizes) {
+        match out.last_mut() {
+            Some((held, group)) if *held + size <= limit && group.len() < most => {
+                *held += size;
+                group.push(one);
+            }
+            _ => out.push((*size, vec![one])),
+        }
+    }
+    out
+}
+
 /// A video with something to hear, for the models.
 struct ToHear {
     item: String,
@@ -350,7 +411,7 @@ fn hear(path: &Path, floor: f64, keep: bool) -> Result<Heard, String> {
         loud: Vec::new(),
         wav: None,
     };
-    if video::probe(path)?.audio_codec.is_none() {
+    if sound::codec(path)?.is_none() {
         return Ok(nothing);
     }
     let wav = path.with_extension("wav");
@@ -506,4 +567,17 @@ pub fn loud_of(db: &Connection, item: &str) -> Result<Vec<serde_json::Value>, Cl
             .collect()
         })
         .map_err(db_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn groups_stay_under_both_limits() {
+        let of = |limit, most| in_groups(vec!["a", "b", "c", "d"], &[4, 5, 20, 1], limit, most);
+        let (ab, c, d) = ((9, vec!["a", "b"]), (20, vec!["c"]), (1, vec!["d"]));
+        assert_eq!(of(10, 9), [ab, c.clone(), d.clone()]);
+        assert_eq!(of(10, 1), [(4, vec!["a"]), (5, vec!["b"]), c, d]);
+    }
 }

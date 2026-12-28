@@ -2,7 +2,8 @@
 """A stand-in for gdrv: the folder FAKE_DRIVE as the Drive folder FOLDER of the
 profile `me`. A file's id is its name after `id-`. Each call is a line in
 FAKE_DRIVE/calls. FAKE_GDRV makes it fail: `signed-out`, `lapses` to be so once
-bytes are read, `cut` to end in the middle of the bytes, `hangs` to stay silent
+bytes are read, `down` when Drive does not
+answer then, `cut` to end in the middle of the bytes, `hangs` to stay silent
 there, or `no-md5` to leave that out. With `moved` the files are in FOLDER2."""
 
 import hashlib
@@ -40,6 +41,8 @@ command, address = args[0], args[1]
 ranges = sys.stdin.read().split() if "--ranges-from" in args else []
 with open(os.path.join(drive, "calls"), "a") as calls:
     calls.write(" ".join([command, address, *ranges]) + "\n")
+if mode == "down" and command == "cat":
+    fail(5, "Drive did not answer")
 if mode == "signed-out" or (mode == "lapses" and command == "cat"):
     fail(3, "the sign-in has lapsed")
 profile, _, wanted = address.removeprefix("gdrive:").partition("/")

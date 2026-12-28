@@ -240,8 +240,31 @@ fn zips_that_are_not_reached_are_no_failures() {
         (&json!(1), &json!(0), &json!(2)),
         "{report}"
     );
-    let said = report["warnings"].to_string();
-    assert!(said.contains("nothing is forgotten"), "{said}");
+    assert_eq!(report["forget_skipped"], true);
+}
+
+#[test]
+fn a_drive_that_is_down_is_not_asked_for_ever() {
+    let d = Drive::new();
+    let of = |name: &str| (format!("{YEAR}/{name}"), name.as_bytes().to_vec());
+    d.0.zip("takeout-003.zip", &[of("d.jpg")]);
+    d.0.zip("takeout-004.zip", &[of("e.jpg")]);
+    let reads = || d.calls().iter().filter(|c| c.starts_with("cat")).count();
+    assert_eq!(d.run("down", &["--json", "index", FOLDER]).code, 5);
+    assert_eq!(reads(), 2);
+
+    d.run("", &["--json", "index", FOLDER]).json();
+    d.calls();
+    let report = d.run("down", &["--json", "scan"]).document();
+    assert_eq!(
+        (&report["failed"], &report["left"]),
+        (&json!(0), &json!(6)),
+        "{report}"
+    );
+    assert_eq!(reads(), 2);
+    // Drive answers, however badly: every zip is tried.
+    d.run("cut", &["--json", "scan"]).document();
+    assert_eq!(reads(), 4);
 }
 
 #[test]
