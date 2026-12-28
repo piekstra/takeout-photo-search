@@ -2,10 +2,11 @@ name: release
 
 # Cut a release by pushing a tag like `v0.1.0`. Cross-platform builds
 # live here rather than in per-push CI, so the macOS runner (about 10x Linux)
-# is billed once per release instead of once per commit. One macOS job builds
-# both Apple targets (the SDK is universal, so it cross-compiles Intel); one
-# Linux job builds x86_64. The build jobs are independent (fail-fast: false),
-# so a slow macOS queue never stops the Linux build.
+# is billed once per release instead of once per commit. One job builds for
+# Apple silicon, one for Linux x86_64. Not for Intel Macs: ONNX Runtime, which
+# runs the sound models, has no prebuilt library for them. The build jobs are
+# independent (fail-fast: false), so a slow macOS queue never stops the Linux
+# build.
 #
 # Only `publish`, which runs on a tag alone and runs no build code, can write
 # to the repository; the builds run with a read-only token that checkout does
@@ -64,16 +65,15 @@ jobs:
       matrix:
         include:
           - os: macos-15
-            name: apple (aarch64 + x86_64)
-            targets: "aarch64-apple-darwin x86_64-apple-darwin"
-            run: "aarch64-apple-darwin"
-          - os: ubuntu-latest
+            name: apple aarch64
+            target: aarch64-apple-darwin
+          # Not the latest: its C library is the oldest the binary runs with.
+          # Nor 22.04: the prebuilt ONNX Runtime needs a newer C++ library.
+          - os: ubuntu-24.04
             name: linux x86_64
-            targets: "x86_64-unknown-linux-gnu"
-            run: "x86_64-unknown-linux-gnu"
+            target: x86_64-unknown-linux-gnu
     env:
-      TARGETS: ${{ matrix.targets }}
-      RUNNABLE: ${{ matrix.run }}
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -82,23 +82,20 @@ jobs:
         run: rustup toolchain install stable --profile minimal
       # Asset names are the contract `tps self-update` resolves against:
       # tps-<target>.tar.gz plus a sibling .sha256.
-      - name: Build and package each target
+      - name: Build and package
         run: |
           set -euo pipefail
           sha256() { if command -v shasum >/dev/null; then shasum -a 256 "$1"; else sha256sum "$1"; fi; }
-          for t in $TARGETS; do
-            rustup target add "$t"
-            cargo build --release --locked --target "$t"
-            tar -C "target/$t/release" -czf "tps-$t.tar.gz" tps -C "$PWD" LICENSE
-            sha256 "tps-$t.tar.gz" > "tps-$t.tar.gz.sha256"
-          done
-      # A binary that builds and then fails at startup is not published. The
-      # x86_64 macOS binary cannot run on this arm64 runner.
-      - name: Run what this runner can run
+          rustup target add "$TARGET"
+          cargo build --release --locked --target "$TARGET"
+          tar -C "target/$TARGET/release" -czf "tps-$TARGET.tar.gz" tps -C "$PWD" LICENSE
+          sha256 "tps-$TARGET.tar.gz" > "tps-$TARGET.tar.gz.sha256"
+      # A binary that builds and then fails at startup is not published.
+      - name: Run it
         run: |
           set -euo pipefail
           export TPS_LIBRARY="$RUNNER_TEMP/library"
-          b="target/$RUNNABLE/release/tps"
+          b="target/$TARGET/release/tps"
           "$b" --version
           "$b" info --json > /dev/null
           "$b" models > /dev/null
@@ -138,7 +135,7 @@ jobs:
         run: |
           set -euo pipefail
           missing=0
-          for t in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu; do
+          for t in aarch64-apple-darwin x86_64-unknown-linux-gnu; do
             for f in "tps-$t.tar.gz" "tps-$t.tar.gz.sha256"; do
               [ -f "dist/$f" ] || { echo "::error::missing $f"; missing=1; }
             done

@@ -82,7 +82,10 @@ video when it is missing or damaged, so it can be deleted.
 `mirrored` says which zip at a destination has each file. The zips are numbered,
 and unpacked in that order the newest copy of a file comes last. The name of the
 zip under way is in `settings` until its files are in `mirrored`, so the next run
-replaces one that a killed run left. `index` refuses a folder with such zips.
+replaces one that a killed run left. `index` refuses a folder with such zips. The
+copy of the index there has `unpacked_from_a_mirror` in `settings`. The first
+`mirror` of a library made from it takes files of the noted size for the noted
+ones, since unpacking changes their times, and removes the setting.
 
 `items` is derived. A sidecar that arrives in a later zip changes the photo in
 an earlier one, because matching always runs over everything read so far.

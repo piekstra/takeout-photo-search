@@ -18,10 +18,11 @@ was read, scanned and described. [docs/DESIGN.md](docs/DESIGN.md) says how it wo
 cargo install --git https://github.com/piekstra/takeout-photo-search --locked
 ```
 
-Or take `tps` for macOS or Linux from the
-[releases](https://github.com/piekstra/takeout-photo-search/releases);
-`tps self-update` replaces it with the newest. Optional programs, each only for
-what it does:
+Or take `tps` for a Mac with Apple silicon or for Linux (x86_64, glibc 2.39 or
+newer) from the [releases](https://github.com/piekstra/takeout-photo-search/releases);
+`tps self-update` replaces it with the newest. An Intel Mac needs an ONNX Runtime
+of its own to build with: see [CONTRIBUTING.md](CONTRIBUTING.md). Optional
+programs, each only for what it does:
 
 | Program | For |
 |---|---|
@@ -175,6 +176,9 @@ for z in tps-files-*.zip tps-index.zip; do
   unzip -oq "$z" -d ~/.local/share/takeout-photo-search
 done
 ```
+
+`tps mirror` with the same destination then goes on where it was. Under another
+path or address it is a new destination, and everything is sent again.
 
 ## Data
 
