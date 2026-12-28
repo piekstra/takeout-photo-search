@@ -32,6 +32,10 @@ const FILES_ZIP: &str = "tps-files-";
 /// follows. After a run that was cut off, the next one puts its own in its place.
 const ON_ITS_WAY: &str = "mirroring ";
 
+/// The setting in the copy of the index at a destination: a library made of it
+/// has the files with other times than those that were noted.
+const UNPACKED: &str = "unpacked_from_a_mirror";
+
 /// Whether a zip is of a mirror, by its name, and so of no export.
 pub fn is_mirror(name: &str) -> bool {
     name == INDEX_ZIP || name.starts_with(FILES_ZIP)
@@ -140,7 +144,11 @@ pub fn run(
     let to = Destination::new(library, &args.destination)?;
     let scratch = Scratch::new(library)?;
     let there = to.holds()?;
-    let todo = undone(&library.db, &to.name(), &there, kept(&library.folder)?)?;
+    let kept = kept(&library.folder)?;
+    if index::setting(&library.db, UNPACKED)?.is_some() {
+        note_new_times(&library.db, &kept)?;
+    }
+    let todo = undone(&library.db, &to.name(), &there, kept)?;
     let total = todo.len();
     let bundles = split(todo, (args.bundle_size * 1e6) as u64);
     let count = bundles.len();
@@ -285,6 +293,39 @@ fn kept(library: &Path) -> Result<Vec<Kept>, CliError> {
     Ok(out)
 }
 
+/// After unpacking a mirror: a file of the same size is the one that was noted,
+/// or everything would be sent again.
+fn note_new_times(db: &Connection, kept: &[Kept]) -> Result<(), CliError> {
+    let tx = write(db)?;
+    let destinations: String = tx
+        .query_row(
+            "SELECT json_group_array(DISTINCT destination) FROM mirrored",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(db_error)?;
+    for k in kept {
+        // By the whole key, or each file would search the whole table.
+        tx.prepare_cached(
+            "UPDATE mirrored SET stamp = ?1
+             WHERE destination IN (SELECT value FROM json_each(?2)) AND path = ?3
+             AND stamp LIKE ?4",
+        )
+        .and_then(|mut q| {
+            q.execute(params![
+                k.stamp,
+                destinations,
+                k.path,
+                format!("{}-%", k.bytes)
+            ])
+        })
+        .map_err(db_error)?;
+    }
+    tx.execute("DELETE FROM settings WHERE key = ?1", [UNPACKED])
+        .map_err(db_error)?;
+    tx.commit().map_err(db_error)
+}
+
 /// Leave out what a zip that is still at the destination has.
 fn undone(
     db: &Connection,
@@ -354,6 +395,9 @@ fn send_index(library: &Library, scratch: &Scratch, to: &Destination) -> Result<
         .db
         .execute("VACUUM INTO ?1", [text])
         .map_err(db_error)?;
+    let other = Connection::open(&copy).map_err(db_error)?;
+    index::set(&other, UNPACKED, "1")?;
+    other.close().map_err(|(_, e)| db_error(e))?;
     let made = scratch.folder().join(INDEX_ZIP);
     let pack = || -> io::Result<()> {
         let mut z = ZipWriter::new(BufWriter::new(File::create(&made)?));

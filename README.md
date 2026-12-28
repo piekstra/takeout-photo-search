@@ -166,7 +166,8 @@ this disk; the exit code is then 1, `left` says how many files are not there yet
 and the next run goes on. A run that was cut off may leave a zip that is not
 whole, which the next run replaces, so let a last run end before you rely on it.
 The index holds places, people and what is said in your videos, so choose a folder
-that is not shared. To get the library back, unpack them in the order of their
+that is not shared. It must be one of its own: `mirror` refuses the folder of your
+export or inside the library, and `index` refuses one with a mirror. To get the library back, unpack them in the order of their
 names:
 
 ```sh
