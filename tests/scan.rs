@@ -122,22 +122,69 @@ fn a_run_goes_on_where_the_last_one_stopped() {
     let run = |args: &[&str]| {
         let mut all = vec!["--json", "scan", "--jobs", "1", "--small", "100"];
         all.extend(args);
-        let v = e.tps(&all).document();
-        (
-            v["scanned"].as_u64().unwrap(),
-            v["failed"].as_u64().unwrap(),
-        )
+        let ran = e.tps(&all);
+        let v = ran.document();
+        let n = |key: &str| v[key].as_u64().unwrap();
+        assert_eq!(ran.code, i32::from(n("failed") > 0));
+        (n("scanned"), n("failed"), n("left"))
     };
-    let (a, b) = run(&["--limit", "1"]);
-    let (c, d) = run(&[]);
-    assert_eq!((a + c, b + d), (2, 1));
-    assert_eq!(run(&[]), (0, 0));
-    assert_eq!(run(&["--retry-failed"]), (0, 1));
+    let (a, b, left) = run(&["--limit", "1"]);
+    assert_eq!((a + b, left), (1, 2), "what --limit leaves out is left");
+    // So small a limit makes each photo a batch of its own.
+    let (c, d, left) = run(&["--scratch-limit", "0.0000001"]);
+    assert_eq!((a + c, b + d, left), (2, 1, 0));
+    assert_eq!(run(&[]), (0, 0, 0));
+    assert_eq!(run(&["--retry-failed"]), (0, 1, 0));
+    assert_eq!(run(&["--again"]), (2, 1, 0));
     let library = e.root.path().join("library");
     assert!(!library.join("scratch").exists(), "scratch files are left");
     let v = item(&e, "plain");
     let small = image::open(v["small_copy"].as_str().unwrap()).unwrap();
     assert_eq!((small.width(), small.height()), (100, 50));
+}
+
+#[test]
+fn a_small_copy_wanted_later_is_made_later() {
+    let e = env();
+    e.tps(&["--json", "scan", "--small", "0"]).partial();
+    assert!(item(&e, "plain")["small_copy"].is_null());
+    assert_eq!(e.tps(&["--json", "scan"]).json()["scanned"], 2);
+    assert!(item(&e, "plain")["small_copy"].is_string());
+    assert_eq!(e.tps(&["--json", "scan"]).json()["scanned"], 0);
+}
+
+#[test]
+fn a_fault_of_the_disk_is_not_held_against_the_photos() {
+    let e = env();
+    // Where the small copies go there is a file in the way.
+    let way = e.root.path().join("library/small");
+    fs::write(&way, "").unwrap();
+    let v = e.tps(&["--json", "scan"]).partial();
+    assert_eq!(v["scanned"], 0);
+    assert!(v["stopped"].as_str().unwrap().contains("small"), "{v}");
+    fs::remove_file(&way).unwrap();
+    let v = e.tps(&["--json", "scan"]).document();
+    assert_eq!((&v["scanned"], &v["left"]), (&2.into(), &0.into()));
+}
+
+#[test]
+fn what_a_stopped_run_read_is_found() {
+    let e = env();
+    e.tps(&["--json", "scan"]).partial();
+    let db = rusqlite::Connection::open(e.root.path().join("library/index.sqlite")).unwrap();
+    // As a run leaves it that was killed before its end.
+    db.execute_batch(
+        "UPDATE facts SET make = 'Invented' WHERE error IS NULL;
+         UPDATE settings SET value = '1' WHERE key = 'stale'",
+    )
+    .unwrap();
+    assert_eq!(item(&e, "plain")["make"], "Invented");
+    let stale: String = db
+        .query_row("SELECT value FROM settings WHERE key = 'stale'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(stale, "0");
 }
 
 #[test]
@@ -202,7 +249,12 @@ fn what_it_keeps_is_for_its_owner_only() {
     fs::set_permissions(&library, fs::Permissions::from_mode(0o755)).unwrap();
     e.tps(&["--json", "scan"]).partial();
     let small = item(&e, "plain")["small_copy"].clone();
-    for path in [small.as_str().unwrap().into(), library.join("small")] {
+    for path in [
+        small.as_str().unwrap().into(),
+        library.join("small"),
+        library.join("index.sqlite"),
+        library.join("pass.lock"),
+    ] {
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o077, 0, "{}", path.display());
     }

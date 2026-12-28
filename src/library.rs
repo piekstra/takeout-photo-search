@@ -8,6 +8,7 @@ use pk_cli_core::CliError;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
+use crate::fetch;
 use crate::index;
 use crate::place::distance_km;
 
@@ -148,6 +149,10 @@ impl Library {
             .with_remedy("run `tps self-update`"));
         } else if index::derived_otherwise(&db)? {
             index::resolve(&db, !at.quiet)?;
+        } else if !fetch::is_busy(folder) {
+            // A pass that was stopped left it. One that runs does it at its
+            // end, and would leave it again after each photo.
+            index::resolve_if_stale(&db)?;
         }
         Ok(Library {
             db,
@@ -168,7 +173,6 @@ fn version(db: &Connection) -> Result<usize, CliError> {
         .map_err(db_error)
 }
 
-/// The index says where and when photos were taken: only for its owner.
 /// Whatever this run writes from here on, in a library whose folder others may
 /// look into too: small copies, scratch files, and what other programs make.
 fn only_for_the_owner() {
@@ -179,6 +183,7 @@ fn only_for_the_owner() {
     }
 }
 
+/// The index says where and when photos were taken: only for its owner.
 fn private(folder: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {

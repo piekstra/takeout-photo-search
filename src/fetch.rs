@@ -23,7 +23,13 @@ impl Scratch {
     pub fn new(library: &Library) -> Result<Self, CliError> {
         let failed = |e: io::Error| CliError::Other(format!("cannot make a scratch folder: {e}"));
         let lock = File::create(library.folder.join("pass.lock")).map_err(failed)?;
-        match lock.try_lock() {
+        let mut locked = lock.try_lock();
+        if locked.is_err() {
+            // `is_busy` holds it for a moment.
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            locked = lock.try_lock();
+        }
+        match locked {
             Ok(()) => {}
             Err(fs::TryLockError::WouldBlock) => {
                 return Err(CliError::Other(
@@ -57,6 +63,12 @@ impl Scratch {
     }
 }
 
+/// Whether a pass is running on the library in `folder`.
+pub fn is_busy(folder: &Path) -> bool {
+    let lock = File::open(folder.join("pass.lock"));
+    lock.is_ok_and(|l| matches!(l.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.folder);
@@ -73,10 +85,12 @@ pub struct Unread {
 }
 
 impl Unread {
-    pub fn note(&mut self, batch: &[Located], e: &CliError) {
+    /// Remember what kept a batch from being fetched whole, if anything did.
+    pub fn note(&mut self, batch: &[Located], fetched: &Fetched) {
+        let Some(e) = &fetched.stopped else { return };
         self.addresses
             .extend(batch.first().map(|l| l.archive.address.clone()));
-        self.refused |= e.is_auth();
+        self.refused |= e.is_auth() || fetched.not_written;
         self.why = Some(e.message().to_string());
     }
 
@@ -94,6 +108,8 @@ pub struct Fetched {
     pub files: Vec<Result<PathBuf, String>>,
     /// Why. It says nothing about the files that are missing here.
     pub stopped: Option<CliError>,
+    /// It was this disk's fault and not the archive's.
+    pub not_written: bool,
 }
 
 /// Unpack a batch, all of one archive, into a folder.
@@ -103,9 +119,11 @@ pub fn unpack_into(folder: &Path, batch: &[Located]) -> Fetched {
         return Fetched {
             files,
             stopped: None,
+            not_written: false,
         };
     };
     let spans: Vec<_> = batch.iter().map(|l| l.span).collect();
+    let mut not_written = false;
     let read = first.archive.read_each(&spans, &mut |i, from| {
         let l = &batch[i];
         let path = folder.join(scratch_name(l));
@@ -115,17 +133,28 @@ pub fn unpack_into(folder: &Path, batch: &[Located]) -> Fetched {
                 ziptoc::unpack(from, l.packed, &mut to)?;
                 to.flush()
             })
-            .map(|()| path)
-            .map_err(|e| e.to_string());
-        files.push(file);
-        Ok(())
+            .map(|()| path);
+        match file {
+            Err(e) if !ziptoc::is_damage(&e) => {
+                not_written = true;
+                Err(CliError::Other(format!("cannot unpack {}: {e}", l.name)))
+            }
+            file => {
+                files.push(file.map_err(|e| e.to_string()));
+                Ok(())
+            }
+        }
     });
     let stopped = read.err();
-    if stopped.is_some() {
+    if stopped.is_some() && !not_written {
         // The last one may only have been cut short.
         files.pop_if(|f| f.is_err());
     }
-    Fetched { files, stopped }
+    Fetched {
+        files,
+        stopped,
+        not_written,
+    }
 }
 
 /// The extension stays, since decoders go by it, but a name in a zip can hold

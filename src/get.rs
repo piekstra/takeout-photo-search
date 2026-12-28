@@ -156,7 +156,7 @@ pub fn run(
                 Ok(()) => files.push(report(l, path, true)),
                 Err(e) => {
                     let code = match e.kind() {
-                        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof => "damaged",
+                        _ if ziptoc::is_damage(&e) => "damaged",
                         io::ErrorKind::AlreadyExists => "name_taken",
                         _ => "not_written",
                     };

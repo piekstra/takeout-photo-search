@@ -272,6 +272,11 @@ pub struct ScanArgs {
     #[arg(long)]
     pub retry_failed: bool,
 
+    /// Also read again what is scanned already, such as for small copies of
+    /// another size.
+    #[arg(long)]
+    pub again: bool,
+
     #[command(flatten)]
     pub pass: PassArgs,
 }

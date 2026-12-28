@@ -9,8 +9,8 @@ Nothing leaves your machine unless you plug in a command that sends it.
 
 Unofficial; not affiliated with or endorsed by Google.
 
-**Status:** being built. Zips on disk can be indexed, searched and read from;
-[docs/DESIGN.md](docs/DESIGN.md) has what comes next.
+**Status:** being built. Zips on disk can be indexed, searched, scanned and read
+from; [docs/DESIGN.md](docs/DESIGN.md) has what comes next.
 
 ## Install
 
@@ -62,11 +62,13 @@ copy (`--small` pixels, 0 for none). It takes the same filters as `search`, does
 only what is not done yet, and can be stopped at any time. It unpacks at most
 `--scratch-limit` GB at once and stops while `--keep-free` GB are still free.
 A photo that cannot be read, or a run that stopped early, makes the exit code 1.
-HEIC and camera raw files need `ffmpeg`, or on a Mac nothing extra.
+`show` then has the photo's `width`, `height`, `make`, `model` and the path of
+its `small_copy`, or a `scan_error`; `status` counts `scanned` and `scan_failed`.
+HEIC and camera raw files need `ffmpeg`, or on a Mac its own `sips`.
 
-The index is one SQLite file in `~/.local/share/takeout-photo-search`
-(`--library` or `TPS_LIBRARY` names another folder). `--json` works on every
-command.
+The library is a folder, `~/.local/share/takeout-photo-search` unless
+`--library` or `TPS_LIBRARY` names another: the index, which is one SQLite file,
+and the small copies in `small/`. `--json` works on every command.
 
 ## Data
 

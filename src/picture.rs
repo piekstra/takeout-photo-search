@@ -147,7 +147,16 @@ fn convert(path: &Path) -> Result<DynamicImage, String> {
     let ffmpeg = || {
         run(
             "ffmpeg",
-            &["-nostdin", "-v", "error", "-y", "-i"],
+            &[
+                "-nostdin",
+                "-v",
+                "error",
+                "-y",
+                // A "photo" can be a playlist that names other places.
+                "-protocol_whitelist",
+                "file",
+                "-i",
+            ],
             &["-frames:v", "1", "-q:v", "2"],
         )
     };

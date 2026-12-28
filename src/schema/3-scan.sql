@@ -13,5 +13,7 @@ CREATE TABLE facts(
   lat REAL,
   lon REAL,
   -- A 64-bit perceptual hash: pictures that look alike differ in few bits.
-  look INTEGER
+  look INTEGER,
+  -- The longest side asked for the small copy; 0 when none was.
+  small INTEGER NOT NULL
 );

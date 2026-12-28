@@ -31,6 +31,34 @@ pub fn small_path(library: &Path, item: &str) -> PathBuf {
         .join(format!("{item}.jpg"))
 }
 
+/// Why an item was not read.
+pub enum Fault {
+    /// Something is wrong with the file: noted, and not tried again unasked.
+    Item(String),
+    /// Something is wrong here, such as a full disk: the run stops, and the
+    /// item stays to be done.
+    Here(String),
+}
+
+impl From<String> for Fault {
+    fn from(why: String) -> Self {
+        Fault::Item(why)
+    }
+}
+
+/// So little that a program fails for want of it, whatever it says.
+const NO_SPACE: u64 = 100_000_000;
+
+impl Fault {
+    /// The same, or that the disk is full when that may be the cause.
+    fn or_full(self, folder: &Path) -> Self {
+        match free_bytes(folder) {
+            Some(free) if free < NO_SPACE => Fault::Here("the disk is full".into()),
+            _ => self,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Facts {
     camera: Camera,
@@ -51,16 +79,22 @@ pub fn run(
             eprintln!("{note}");
         }
     }
-    let retry = if args.retry_failed {
-        "AND facts.error IS NULL"
-    } else {
-        ""
-    };
-    let (wanted, gone) = pending(
+    let mut enough = String::new();
+    if args.again {
+        enough.push_str(" AND 0");
+    }
+    if args.retry_failed {
+        enough.push_str(" AND facts.error IS NULL");
+    }
+    if args.small > 0 {
+        // Scanned without a small copy, and now one is wanted.
+        enough.push_str(" AND (facts.error IS NOT NULL OR facts.small > 0)");
+    }
+    let Pending { wanted, gone, all } = pending(
         db,
         &format!(
             "items.kind = 'photo' AND {} AND NOT EXISTS
-             (SELECT 1 FROM facts WHERE facts.item = items.id {retry})",
+             (SELECT 1 FROM facts WHERE facts.item = items.id {enough})",
             filter.sql
         ),
         &filter.values,
@@ -69,7 +103,7 @@ pub fn run(
     let scratch = Scratch::new(library)?;
     let folder = library.folder.as_path();
     let total = wanted.len();
-    let (mut done, mut failed) = (0, 0);
+    let (mut scanned, mut failed) = (0, 0);
     let mut told = Instant::now();
     let mut stopped = None;
     let mut unread = Unread::default();
@@ -82,9 +116,7 @@ pub fn run(
             break;
         }
         let fetched = scratch.fetch(&batch);
-        if let Some(e) = &fetched.stopped {
-            unread.note(&batch, e);
-        }
+        unread.note(&batch, &fetched);
         let work: Vec<_> = batch.iter().zip(&fetched.files).collect();
         each_in_parallel(
             &work,
@@ -94,19 +126,33 @@ pub fn run(
                 read(folder, l, path, args.small)
             },
             |(l, _), result| {
-                if result.is_err() {
-                    failed += 1;
-                }
+                let result = match result.map_err(|e| e.or_full(folder)) {
+                    Ok(facts) => {
+                        scanned += 1;
+                        Ok(facts)
+                    }
+                    Err(Fault::Item(why)) => {
+                        failed += 1;
+                        Err(why)
+                    }
+                    Err(Fault::Here(why)) => {
+                        stopped = Some(why);
+                        return Ok(());
+                    }
+                };
                 // One by one: what is read is kept when the run is stopped,
                 // and others can write in between.
                 let tx = write(db)?;
-                store(&tx, &l.item, result)?;
+                store(&tx, &l.item, args.small, result)?;
                 index::set(&tx, index::STALE, "1")?;
                 tx.commit().map_err(db_error)
             },
         )?;
         scratch.clear()?;
-        done += work.len();
+        if stopped.is_some() {
+            break;
+        }
+        let done = scanned + failed;
         if !quiet && (told.elapsed() > Duration::from_secs(5) || done == total) {
             eprintln!("scanned {done} of {total}");
             told = Instant::now();
@@ -122,9 +168,9 @@ pub fn run(
     }
     let outcome = Outcome::of(failed + usize::from(stopped.is_some()));
     let mut report = json!({
-        "scanned": done - failed,
+        "scanned": scanned,
         "failed": failed,
-        "left": total - done,
+        "left": all - gone - scanned - failed,
         "zips_gone": gone,
     });
     if let Some(why) = stopped {
@@ -142,27 +188,27 @@ pub fn run(
     Ok(outcome)
 }
 
-/// `--limit` for SQL, where a negative number is none.
-pub fn at_most(limit: usize) -> i64 {
-    match limit {
-        0 => -1,
-        n => i64::try_from(n).unwrap_or(-1),
-    }
+/// What a pass has to do.
+pub struct Pending {
+    /// Where to read the items of this run, at most `--limit`.
+    pub wanted: Vec<Located>,
+    /// How many were passed over: no zip is left to read them from.
+    pub gone: usize,
+    /// How many there are without the limit.
+    pub all: usize,
 }
 
-/// The items under `condition` and where to read them, and how many have no
-/// zip left to read them from.
+/// The items under `condition`.
 pub fn pending(
     db: &Connection,
     condition: &str,
     values: &[rusqlite::types::Value],
     pass: &PassArgs,
-) -> Result<(Vec<Located>, usize), CliError> {
-    let limit = at_most(pass.limit);
+) -> Result<Pending, CliError> {
     let ids: Vec<String> = db
         .prepare(&format!(
             "SELECT items.id FROM items WHERE {condition}
-             ORDER BY items.taken_utc, items.id LIMIT {limit}"
+             ORDER BY items.taken_utc, items.id"
         ))
         .and_then(|mut q| {
             q.query_map(params_from_iter(values), |r| r.get(0))?
@@ -172,8 +218,12 @@ pub fn pending(
     // Asked once for each zip, not for each photo.
     let mut there = std::collections::HashMap::new();
     let mut gone = 0;
-    let mut wanted = Vec::with_capacity(ids.len());
+    let mut wanted = Vec::new();
+    let all = ids.len();
     for id in ids {
+        if pass.limit > 0 && wanted.len() == pass.limit {
+            break;
+        }
         let copy = locate(db, &id)?.into_iter().find(|c| {
             *there
                 .entry(c.archive.address.clone())
@@ -184,7 +234,7 @@ pub fn pending(
             None => gone += 1,
         }
     }
-    Ok((wanted, gone))
+    Ok(Pending { wanted, gone, all })
 }
 
 /// Why the next batch must not be fetched, if so.
@@ -230,14 +280,15 @@ pub fn each_in_parallel<T: Sync, R: Send>(
     })
 }
 
-fn read(library: &Path, l: &Located, path: &Path, side: u32) -> Result<Facts, String> {
+fn read(library: &Path, l: &Located, path: &Path, side: u32) -> Result<Facts, Fault> {
     let bytes = fs::read(path).map_err(|e| e.to_string())?;
     let camera = picture::camera(&bytes);
     let image = picture::open(path, &bytes, &camera)?;
     if side > 0 {
         let to = small_path(library, &l.item);
         let jpeg = picture::small(&image, side)?;
-        write_whole(&to, &jpeg).map_err(|e| format!("cannot write {}: {e}", to.display()))?;
+        write_whole(&to, &jpeg)
+            .map_err(|e| Fault::Here(format!("cannot write {}: {e}", to.display())))?;
     }
     Ok(Facts {
         camera,
@@ -255,15 +306,20 @@ pub fn write_whole(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
     fs::rename(&part, to)
 }
 
-fn store(db: &Connection, item: &str, result: Result<Facts, String>) -> Result<(), CliError> {
+fn store(
+    db: &Connection,
+    item: &str,
+    small: u32,
+    result: Result<Facts, String>,
+) -> Result<(), CliError> {
     let (f, error) = match result {
         Ok(f) => (f, None),
         Err(e) => (Facts::default(), Some(e)),
     };
     db.prepare_cached(
         "INSERT OR REPLACE INTO facts(item, scanned_at, error, width, height, make, model,
-         camera_time, camera_offset, lat, lon, look)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+         camera_time, camera_offset, lat, lon, look, small)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
     )
     .and_then(|mut q| {
         q.execute(params![
@@ -279,6 +335,7 @@ fn store(db: &Connection, item: &str, result: Result<Facts, String>) -> Result<(
             f.camera.position.map(|p| p.0),
             f.camera.position.map(|p| p.1),
             f.look.map(|l| l as i64),
+            small,
         ])
     })
     .map(|_| ())
