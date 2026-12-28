@@ -294,7 +294,7 @@ pub struct MomentsArgs {
     /// Photos farther apart in time are of different moments, unless others
     /// in between join them.
     #[arg(long, value_name = "SECONDS", default_value_t = 10)]
-    pub gap: u32,
+    pub seconds: u32,
 
     /// How many of the 64 bits of two photos' looks may differ. 0 is the
     /// same picture; unrelated pictures differ in about 32.

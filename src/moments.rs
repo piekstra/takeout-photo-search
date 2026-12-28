@@ -26,7 +26,7 @@ pub fn run(library: &Library, args: &MomentsArgs, json: bool) -> Result<(), CliE
     }
     let db = &library.db;
     let tx = write(db)?;
-    let how = format!("{} {}", args.gap, args.look_distance);
+    let how = format!("{} {}", args.seconds, args.look_distance);
     index::set(&tx, MOMENTS, &how)?;
     // When the items are rebuilt, that groups them too.
     if !index::is_stale(&tx)? {
@@ -107,6 +107,10 @@ fn shots(db: &Connection) -> Result<Vec<Shot>, CliError> {
     .map_err(db_error)
 }
 
+/// Thousands of photos can have one time, such as after an import that lost
+/// theirs. Each is compared with this many before it at most.
+const MOST_COMPARED: usize = 500;
+
 /// For each shot, in order of time, the first of its group. A shot joins the
 /// group of any shot within `seconds` before it that looks alike.
 fn group(shots: &[Shot], seconds: i64, differ: u32) -> Vec<usize> {
@@ -123,7 +127,7 @@ fn group(shots: &[Shot], seconds: i64, differ: u32) -> Vec<usize> {
         while shots[i].at - shots[from].at > seconds {
             from += 1;
         }
-        for j in from..i {
+        for j in from.max(i.saturating_sub(MOST_COMPARED))..i {
             if (shots[i].look ^ shots[j].look).count_ones() <= differ {
                 let (a, b) = (root(&mut first, i), root(&mut first, j));
                 first[a.max(b)] = a.min(b);
@@ -156,5 +160,20 @@ mod tests {
         assert_eq!(group(&shots, 10, 1), [0, 0, 2, 0, 4]);
         assert_eq!(group(&shots, 10, 0), [0, 1, 2, 3, 4]);
         assert_eq!(group(&shots, 100, 1), [0, 0, 2, 0, 0]);
+    }
+
+    #[test]
+    fn many_photos_of_one_time_are_not_all_compared() {
+        let shot = |look| Shot {
+            id: String::new(),
+            at: 0,
+            look,
+        };
+        let mut shots = vec![shot(0)];
+        shots.extend((0..MOST_COMPARED).map(|_| shot(u64::MAX)));
+        shots.push(shot(0));
+        let groups = group(&shots, 10, 1);
+        assert_eq!((groups[1], groups[MOST_COMPARED]), (1, 1));
+        assert_eq!(groups[MOST_COMPARED + 1], MOST_COMPARED + 1);
     }
 }
