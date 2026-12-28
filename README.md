@@ -9,14 +9,25 @@ Nothing leaves your machine unless you plug in a command that sends it.
 
 Unofficial; not affiliated with or endorsed by Google.
 
-**Status:** being built. Exports can be indexed, searched, scanned and read from;
-[docs/DESIGN.md](docs/DESIGN.md) has what comes next.
+**Status:** early. The index may gain tables between versions; an upgrade keeps what
+was read, scanned and described. [docs/DESIGN.md](docs/DESIGN.md) says how it works.
 
 ## Install
 
 ```sh
 cargo install --git https://github.com/piekstra/takeout-photo-search --locked
 ```
+
+Or take `tps` for macOS or Linux from the
+[releases](https://github.com/piekstra/takeout-photo-search/releases);
+`tps self-update` replaces it with the newest. Optional programs, each only for
+what it does:
+
+| Program | For |
+|---|---|
+| [`ffmpeg`](https://ffmpeg.org) | Videos and their sound |
+| `whisper-cli` of [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and a model for it | What is said |
+| [`gdrv`](https://github.com/piekstra/drive-cli) 0.5.0 or newer | Exports in Google Drive |
 
 ## Use
 
