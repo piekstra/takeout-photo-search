@@ -25,7 +25,7 @@ records where each member lies, and from then on reads only the members it
 needs. A 2 MB video in a 10 GB zip costs 2 MB.
 
 Both kinds of source go through one operation, "these byte ranges of this
-archive": a seek on disk, `gdrv cat --range` for Drive. So there is no download
+archive": a seek on disk, `gdrv cat --ranges-from` (0.5.0) for Drive. So there is no download
 step and no unpacking step, and the most a run holds on disk is the batch of
 members it is working on (`--scratch-limit`).
 

@@ -3,6 +3,7 @@
 
 pub mod cli;
 mod describe;
+mod drive;
 mod events;
 mod fetch;
 mod filter;

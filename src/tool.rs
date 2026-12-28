@@ -1,56 +1,50 @@
 //! Running the programs that read what `tps` cannot read itself.
 
 use std::ffi::OsStr;
-use std::io::{Read, Write};
-use std::process::{ChildStdin, Command, Stdio};
+use std::io::{self, Read, Write};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
 /// What a program printed. One that takes longer than `most` is stopped: a
 /// damaged file can keep a decoder busy for ever.
 pub fn run<S: AsRef<OsStr>>(program: &str, args: &[S], most: Duration) -> Result<Vec<u8>, String> {
+    let out = output(program, args, most).map_err(|e| match e.kind() {
+        io::ErrorKind::TimedOut => e.to_string(),
+        _ => format!("cannot run {program}: {e}"),
+    })?;
+    if out.status.success() {
+        return Ok(out.stdout);
+    }
+    let said = String::from_utf8_lossy(&out.stderr);
+    let why = said.lines().rfind(|l| !l.trim().is_empty());
+    Err(format!("{program}: {}", why.unwrap_or("it failed")))
+}
+
+/// How a program ended and what it printed, or `TimedOut` after `most`.
+pub fn output<S: AsRef<OsStr>>(program: &str, args: &[S], most: Duration) -> io::Result<Output> {
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("cannot run {program}: {e}"))?;
-    let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
-        return Err(format!("cannot run {program}"));
-    };
+        .spawn()?;
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     std::thread::scope(|s| {
-        let printed = s.spawn(move || {
-            let mut bytes = Vec::new();
-            stdout.read_to_end(&mut bytes).map(|_| bytes)
+        let printed = s.spawn(move || read_all(stdout));
+        let said = s.spawn(move || read_all(stderr));
+        let status = wait(&mut child, most).map_err(|e| match e.kind() {
+            io::ErrorKind::TimedOut => io::Error::new(e.kind(), format!("{program} {e}")),
+            _ => e,
         });
-        let said = s.spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = stderr.read_to_end(&mut bytes);
-            bytes
-        });
-        let started = Instant::now();
-        let mut pause = Duration::from_millis(1);
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break Ok(status),
-                Ok(None) if started.elapsed() < most => std::thread::sleep(pause),
-                Ok(None) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break Err(format!("{program} took longer than {} s", most.as_secs()));
-                }
-                Err(e) => break Err(format!("{program}: {e}")),
-            }
-            pause = (pause * 2).min(Duration::from_millis(50));
+        let joined = |r: std::thread::Result<io::Result<Vec<u8>>>| {
+            r.unwrap_or_else(|_| Err(io::Error::other("cannot read what it printed")))
         };
-        let printed = printed.join().map_err(|_| format!("{program} failed"))?;
-        let said = said.join().unwrap_or_default();
-        if status?.success() {
-            return printed.map_err(|e| format!("{program}: {e}"));
-        }
-        let said = String::from_utf8_lossy(&said);
-        let why = said.lines().rfind(|l| !l.trim().is_empty());
-        Err(format!("{program}: {}", why.unwrap_or("it failed")))
+        let (stdout, stderr) = (joined(printed.join()), joined(said.join()));
+        Ok(Output {
+            status: status?,
+            stdout: stdout?,
+            stderr: stderr.unwrap_or_default(),
+        })
     })
 }
 
@@ -77,6 +71,34 @@ pub fn feed(mut to: ChildStdin, input: Vec<u8>) {
         }
         let _ = to.write_all(&input);
     });
+}
+
+fn read_all(from: Option<impl Read>) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    if let Some(mut from) = from {
+        from.read_to_end(&mut bytes)?;
+    }
+    Ok(bytes)
+}
+
+fn wait(child: &mut Child, most: Duration) -> io::Result<ExitStatus> {
+    let started = Instant::now();
+    let mut pause = Duration::from_millis(1);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if started.elapsed() >= most {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("took longer than {} s", most.as_secs()),
+            ));
+        }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(50));
+    }
 }
 
 #[cfg(all(test, unix))]

@@ -7,6 +7,8 @@ use std::time::UNIX_EPOCH;
 
 use pk_cli_core::CliError;
 
+use crate::drive;
+
 /// Bytes `start` up to, not including, `end`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Span {
@@ -24,7 +26,8 @@ impl Span {
 /// One zip of an export.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Archive {
-    /// What finds it again: an absolute path.
+    /// What finds it again: an absolute path, or
+    /// `gdrive:<profile>/<folder id>/<file id>`.
     pub address: String,
     pub name: String,
     pub size: u64,
@@ -32,28 +35,50 @@ pub struct Archive {
     pub stamp: String,
 }
 
+/// What a source names.
+pub struct Listed {
+    pub archives: Vec<Archive>,
+    /// When it is a folder: that folder, as [`Archive::folder`] says it. A zip
+    /// known from there that is not in `archives` is deleted.
+    pub folder: Option<String>,
+}
+
 /// The zips a source names: one zip, or every zip directly in a folder.
-pub fn archives(source: &str) -> Result<Vec<Archive>, CliError> {
+pub fn list(source: &str) -> Result<Listed, CliError> {
+    let listed = match source.starts_with(drive::SCHEME) {
+        true => drive::list(source)?,
+        false => on_disk(source)?,
+    };
+    if listed.archives.is_empty() {
+        return Err(CliError::NotFound(format!("no zip files in {source}")));
+    }
+    Ok(listed)
+}
+
+fn on_disk(source: &str) -> Result<Listed, CliError> {
     let path = fs::canonicalize(source)
         .map_err(|e| CliError::NotFound(format!("cannot open {source}: {e}")))?;
     if path.is_file() {
-        return Ok(vec![local(&path)?]);
+        return Ok(Listed {
+            archives: vec![local(&path)?],
+            folder: None,
+        });
     }
-    let listed = fs::read_dir(&path)
+    let inside = fs::read_dir(&path)
         .and_then(|d| {
             d.map(|e| e.map(|e| e.path()))
                 .collect::<Result<Vec<_>, _>>()
         })
         .map_err(|e| CliError::Other(format!("cannot list {source}: {e}")))?;
-    let mut zips: Vec<PathBuf> = listed
+    let mut zips: Vec<PathBuf> = inside
         .into_iter()
         .filter(|p| p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")))
         .collect();
     zips.sort();
-    if zips.is_empty() {
-        return Err(CliError::NotFound(format!("no zip files in {source}")));
-    }
-    zips.iter().map(|p| local(p)).collect()
+    Ok(Listed {
+        archives: zips.iter().map(|p| local(p)).collect::<Result<_, _>>()?,
+        folder: path.to_str().map(str::to_string),
+    })
 }
 
 fn local(path: &Path) -> Result<Archive, CliError> {
@@ -80,8 +105,15 @@ fn local(path: &Path) -> Result<Archive, CliError> {
 }
 
 impl Archive {
+    pub fn is_in_drive(&self) -> bool {
+        self.address.starts_with(drive::SCHEME)
+    }
+
     /// Whether it is where it was when it was indexed, and unchanged.
     pub fn is_there(&self) -> bool {
+        if self.is_in_drive() {
+            return drive::is_there(self);
+        }
         local(Path::new(&self.address)).is_ok_and(|now| now.stamp == self.stamp)
     }
 
@@ -90,13 +122,24 @@ impl Archive {
         self.address.rsplit_once('/').map(|(folder, _)| folder)
     }
 
+    /// Whether `now` is this file in another place.
+    pub fn moved_to(&self, now: &Archive) -> bool {
+        self.stamp == now.stamp
+            && (drive::same_file(&self.address, &now.address)
+                || self.name == now.name && !self.is_there())
+    }
+
     /// Hand each span to `each`, in order, as a reader of exactly its bytes.
-    /// `each` need not read to the end.
+    /// `each` need not read to the end. On an error, the span handed out last
+    /// may have been cut short.
     pub fn read_each(
         &self,
         spans: &[Span],
         each: &mut dyn FnMut(usize, &mut dyn Read) -> Result<(), CliError>,
     ) -> Result<(), CliError> {
+        if self.is_in_drive() {
+            return drive::read_each(self, spans, each);
+        }
         let failed =
             |e: std::io::Error| CliError::Other(format!("cannot read {}: {e}", self.address));
         let mut file = File::open(&self.address).map_err(failed)?;

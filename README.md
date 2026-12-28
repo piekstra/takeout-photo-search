@@ -9,8 +9,8 @@ Nothing leaves your machine unless you plug in a command that sends it.
 
 Unofficial; not affiliated with or endorsed by Google.
 
-**Status:** being built. Zips on disk can be indexed, searched, scanned and read
-from; [docs/DESIGN.md](docs/DESIGN.md) has what comes next.
+**Status:** being built. Exports can be indexed, searched, scanned and read from;
+[docs/DESIGN.md](docs/DESIGN.md) has what comes next.
 
 ## Install
 
@@ -51,8 +51,15 @@ its photo in another.
 the camera's own offset and the time in the file name come first. It is
 remembered: `tps status` shows it, and naming another one replaces it.
 
+Zips in Google Drive are read through
+[`gdrv`](https://github.com/piekstra/drive-cli) 0.5.0 or newer, which holds the
+sign-in: `tps index gdrive:<profile>/<folder id>`. Only the bytes that are needed
+are transferred, so a 2 MB video in a 10 GB zip costs 2 MB, and nothing in Drive
+is changed. When the same photo is in a zip on disk too, that one is read.
+
 A zip that cannot be read is named and the others are still read; the exit code
 is then 1. Zips moved to another folder are recognized and not read again.
+`scan` and `listen` do the same: they leave the zip's files for the next run.
 `--forget-missing` takes out zips that are gone from the folders you name.
 
 In a search every word or quoted phrase must appear somewhere in what is known

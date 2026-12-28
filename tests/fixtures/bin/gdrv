@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""A stand-in for gdrv: the folder FAKE_DRIVE as the Drive folder FOLDER of the
+profile `me`. A file's id is its name after `id-`. Each call is a line in
+FAKE_DRIVE/calls. FAKE_GDRV makes it fail: `signed-out`, `cut` to end in the
+middle of the bytes, or `no-md5` to leave that out."""
+
+import hashlib
+import json
+import os
+import sys
+
+drive = os.environ["FAKE_DRIVE"]
+mode = os.environ.get("FAKE_GDRV", "")
+args = sys.argv[1:]
+
+
+def fail(code, message):
+    if "--json" in args:
+        print(json.dumps({"schema": "error/v1", "error": {"message": message}}))
+    else:
+        print(message, file=sys.stderr)
+    sys.exit(code)
+
+
+def entry(name):
+    data = open(os.path.join(drive, name), "rb").read()
+    return {
+        "id": "id-" + name,
+        "type": "file",
+        "parent": "FOLDER",
+        "size": len(data),
+        "md5": None if mode == "no-md5" else hashlib.md5(data).hexdigest(),
+    }
+
+
+command, address = args[0], args[1]
+ranges = sys.stdin.read().split() if "--ranges-from" in args else []
+with open(os.path.join(drive, "calls"), "a") as calls:
+    calls.write(" ".join([command, address, *ranges]) + "\n")
+if mode == "signed-out":
+    fail(3, "the sign-in has lapsed")
+profile, _, wanted = address.removeprefix("gdrive:").partition("/")
+if profile != "me":
+    fail(2, "no such profile")
+name = wanted.removeprefix("id-")
+held = os.path.isfile(os.path.join(drive, name))
+if wanted != "FOLDER" and not (wanted.startswith("id-") and held):
+    fail(4, "no such file")
+
+if command == "stat" and wanted == "FOLDER":
+    print(json.dumps({"id": "FOLDER", "type": "folder", "name": "Takeout"}))
+elif command == "stat":
+    print(json.dumps({"name": name, **entry(name)}))
+elif command == "ls":
+    names = [n for n in os.listdir(drive) if n != "calls"]
+    items = [{"path": n, **entry(n)} for n in names]
+    items.append({"path": "old.zip", "type": "folder", "id": "X", "parent": "FOLDER"})
+    print(json.dumps({"schema": "drive-entry-list/v1", "items": items}))
+elif command == "cat":
+    data = open(os.path.join(drive, name), "rb").read()
+    out = b""
+    for r in ranges:
+        start, end = map(int, r.split("-"))
+        if end >= len(data):
+            fail(2, "a range is past the file's end")
+        out += data[start : end + 1]
+    if mode == "cut":
+        sys.stdout.buffer.write(out[: len(out) // 2])
+        sys.stdout.buffer.flush()
+        fail(5, "Drive did not answer")
+    sys.stdout.buffer.write(out)

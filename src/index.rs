@@ -3,8 +3,6 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use std::path::Path;
-
 use jiff::Timestamp;
 use pk_cli_core::{output, CliError};
 use rusqlite::{params, Connection, Transaction};
@@ -58,30 +56,33 @@ pub fn run(
     let mut found: Vec<Archive> = Vec::new();
     let mut listed: HashSet<String> = HashSet::new();
     for s in &args.sources {
-        for a in source::archives(s)? {
-            if Path::new(s).is_dir() {
-                listed.extend(a.folder().map(str::to_string));
-            }
+        let source = source::list(s)?;
+        listed.extend(source.folder);
+        for a in source.archives {
             if !found.iter().any(|f| f.address == a.address) {
                 found.push(a);
             }
         }
     }
     let known = known(&library.db)?;
-    let mut gone: Vec<&Archive> = known.iter().filter(|a| !a.is_there()).collect();
+    let named = |a: &Archive| found.iter().any(|f| f.address == a.address);
+    let mut elsewhere: Vec<&Archive> = known.iter().filter(|a| !named(a)).collect();
     let total = found.len();
     let mut warnings: Vec<Value> = Vec::new();
     let (mut read, mut unchanged) = (0, 0);
+    let mut refused = false;
     for (i, archive) in found.iter().enumerate() {
         let same = |k: &Archive| k.address == archive.address && k.stamp == archive.stamp;
         if known.iter().any(same) {
             unchanged += 1;
             continue;
         }
-        let moved = |k: &Archive| k.name == archive.name && k.stamp == archive.stamp;
-        if let Some(at) = gone.iter().position(|k| moved(k)) {
-            relocate(&library.db, gone.swap_remove(at), archive)?;
+        if let Some(at) = elsewhere.iter().position(|k| k.moved_to(archive)) {
+            relocate(&library.db, elsewhere.swap_remove(at), archive)?;
             unchanged += 1;
+            continue;
+        }
+        if refused && archive.is_in_drive() {
             continue;
         }
         // One damaged zip must not keep the others out. An error of the index
@@ -103,11 +104,15 @@ pub fn run(
                     );
                 }
             }
-            Err(e) => warnings.push(json!({"archive": archive.name, "message": e.message()})),
+            Err(e) => {
+                // Then no other zip in Drive can be read either.
+                refused |= e.is_auth();
+                warnings.push(json!({"archive": archive.name, "message": e.message()}));
+            }
         }
     }
     let mut forgotten = 0;
-    if args.forget_missing {
+    if args.forget_missing && !refused {
         let named: HashSet<&str> = found.iter().map(|a| a.address.as_str()).collect();
         forgotten = forget_missing(&library.db, &listed, &named, quiet)?;
     }

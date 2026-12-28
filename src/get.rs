@@ -123,7 +123,10 @@ pub fn run(
                 unreadable.push(failure(
                     &id,
                     "zip_gone",
-                    format!("{} is not there any more", zip.unwrap_or("its zip")),
+                    format!(
+                        "{} is not there any more, or has changed",
+                        zip.unwrap_or("its zip")
+                    ),
                 ));
             }
         }
@@ -167,8 +170,21 @@ pub fn run(
             Ok(())
         });
         if let Err(e) = read {
+            // The last one may only have been cut short.
+            let last = done.checked_sub(1).map(|i| &todo[i].0.item);
+            if last.is_some_and(|id| failed.last().is_some_and(|f| f["id"] == id.as_str())) {
+                failed.pop();
+                done -= 1;
+            }
+            let (code, why) = match e.is_auth() {
+                true => (
+                    "sign_in",
+                    format!("{}; {}", e.message(), e.remedy().unwrap_or("")),
+                ),
+                false => ("zip_unreadable", e.message().to_string()),
+            };
             for (l, _) in &todo[done..] {
-                failed.push(failure(&l.item, "zip_unreadable", e.message()));
+                failed.push(failure(&l.item, code, &why));
             }
         }
     }

@@ -100,7 +100,8 @@ pub enum Command {
 
 #[derive(Args, Debug)]
 pub struct IndexArgs {
-    /// A zip, or a folder of zips.
+    /// A zip, or a folder of zips, on disk or in Google Drive as
+    /// gdrive:<profile>/<folder id> of the `gdrv` command.
     #[arg(required = true, value_name = "SOURCE")]
     pub sources: Vec<String>,
 

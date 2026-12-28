@@ -22,8 +22,13 @@ fn link_clang_runtime() {
         let folder = std::path::Path::new(&p).parent()?.to_path_buf();
         folder.is_absolute().then_some(folder)
     });
-    if let Some(folder) = folder {
-        println!("cargo:rustc-link-search={}", folder.display());
-        println!("cargo:rustc-link-lib=static:-bundle=clang_rt.osx");
-    }
+    let Some(folder) = folder else {
+        println!(
+            "cargo:warning=clang and its runtime library are not found (xcode-select --install); \
+             if linking fails on ___isPlatformVersionAtLeast, this is why"
+        );
+        return;
+    };
+    println!("cargo:rustc-link-search={}", folder.display());
+    println!("cargo:rustc-link-lib=static:-bundle=clang_rt.osx");
 }
