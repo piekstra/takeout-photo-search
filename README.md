@@ -27,6 +27,7 @@ tps search boat "on the quay" --place "St. Louis, Missouri" --from 2021 --to 202
 tps search --person Ann --kind video --newest
 tps events --from 2021 --min 20                # runs close in time and place
 tps people                                     # face labels; also: tps albums
+tps scan --from 2021                           # read the photos themselves
 tps show 0a1b                                  # one item, by the start of its id
 tps get 0a1b -o ~/Desktop                      # its original
 tps search kite --ids | tps get - -o kites     # every original a search finds
@@ -55,6 +56,13 @@ zip's checksum, and never replaces a file that is there. With `--json` each item
 has its `id`, `path`, `bytes` and `new`, which is false when the same file was
 there already; what was not fetched is in `failed`, with a `code` and a
 `message`.
+
+`scan` reads the photos: camera, size, a hash of how each looks, and a small
+copy (`--small` pixels, 0 for none). It takes the same filters as `search`, does
+only what is not done yet, and can be stopped at any time. It unpacks at most
+`--scratch-limit` GB at once and stops while `--keep-free` GB are still free.
+A photo that cannot be read, or a run that stopped early, makes the exit code 1.
+HEIC and camera raw files need `ffmpeg`, or on a Mac nothing extra.
 
 The index is one SQLite file in `~/.local/share/takeout-photo-search`
 (`--library` or `TPS_LIBRARY` names another folder). `--json` works on every

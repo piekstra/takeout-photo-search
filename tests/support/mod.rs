@@ -29,6 +29,16 @@ impl Ran {
     /// The one JSON document of a run that succeeded.
     pub fn json(&self) -> Value {
         assert_eq!(self.code, 0, "{}\n{}", self.stdout, self.stderr);
+        self.document()
+    }
+
+    /// The same of a run that did only a part, which is exit 1.
+    pub fn partial(&self) -> Value {
+        assert_eq!(self.code, 1, "{}\n{}", self.stdout, self.stderr);
+        self.document()
+    }
+
+    pub fn document(&self) -> Value {
         serde_json::from_str(&self.stdout).expect("one JSON document")
     }
 }

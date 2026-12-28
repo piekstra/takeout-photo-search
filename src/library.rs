@@ -18,6 +18,7 @@ use crate::place::distance_km;
 const STEPS: &[&str] = &[
     include_str!("schema/1-index.sql"),
     include_str!("schema/2-search.sql"),
+    include_str!("schema/3-scan.sql"),
 ];
 /// Rebuilding the items of a large library keeps others waiting this long.
 const PATIENCE: Duration = Duration::from_secs(300);
@@ -68,6 +69,7 @@ impl Library {
             fs::create_dir_all(folder).map_err(failed)?;
             private(folder).map_err(failed)?;
         }
+        only_for_the_owner();
         let path = folder.join("index.sqlite");
         // SQLite gives the files beside it the same mode.
         private_file(&path).map_err(failed)?;
@@ -82,6 +84,13 @@ impl Library {
         db.pragma_update(None, "foreign_keys", true)
             .map_err(db_error)?;
         Self::brought_up_to_date(db, at)
+    }
+
+    /// Open an index that is there, to change it.
+    pub fn open_to_change(at: &Folder) -> Result<Self, CliError> {
+        // `open` says it well when there is none.
+        Self::open(at)?;
+        Self::create(at)
     }
 
     /// Open an index that is there, to read it.
@@ -160,6 +169,16 @@ fn version(db: &Connection) -> Result<usize, CliError> {
 }
 
 /// The index says where and when photos were taken: only for its owner.
+/// Whatever this run writes from here on, in a library whose folder others may
+/// look into too: small copies, scratch files, and what other programs make.
+fn only_for_the_owner() {
+    #[cfg(unix)]
+    // SAFETY: it sets a number of this process and cannot fail.
+    unsafe {
+        libc::umask(0o077);
+    }
+}
+
 fn private(folder: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {

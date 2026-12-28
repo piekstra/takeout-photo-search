@@ -1,0 +1,209 @@
+//! `scan` on an invented export with pictures drawn by the test.
+
+mod support;
+
+use std::fs;
+use std::io::Cursor;
+
+use image::{ImageFormat, Rgb, RgbImage};
+use serde_json::Value;
+use support::{Env, YEAR};
+
+/// A JPEG 600 by 300 pixels, red on the left and blue on the right.
+fn jpeg() -> Vec<u8> {
+    let im = RgbImage::from_fn(600, 300, |x, _| {
+        if x < 300 {
+            Rgb([200, 30, 30])
+        } else {
+            Rgb([30, 30, 200])
+        }
+    });
+    let mut out = Cursor::new(Vec::new());
+    im.write_to(&mut out, ImageFormat::Jpeg).unwrap();
+    out.into_inner()
+}
+
+/// The same with EXIF: an invented camera, held on its side, and its clock.
+fn with_exif() -> Vec<u8> {
+    let plain = jpeg();
+    let texts: [(u16, &[u8]); 3] = [
+        (0x010f, b"Invented\0"),
+        (0x0110, b"Model 1\0"),
+        (0x0132, b"2021:06:01 09:30:00\0"),
+    ];
+    let mut tiff = b"II*\0\x08\0\0\0".to_vec();
+    let entries = texts.len() as u16 + 1;
+    tiff.extend(entries.to_le_bytes());
+    let mut data_at = 8 + 2 + u32::from(entries) * 12 + 4;
+    let mut data: Vec<u8> = Vec::new();
+    for (i, (tag, text)) in texts.iter().enumerate() {
+        if i == 2 {
+            // Orientation 6: turn a quarter to the right to see it upright.
+            tiff.extend([0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0]);
+        }
+        tiff.extend(tag.to_le_bytes());
+        tiff.extend(2u16.to_le_bytes());
+        tiff.extend((text.len() as u32).to_le_bytes());
+        tiff.extend(data_at.to_le_bytes());
+        data.extend(*text);
+        data_at += text.len() as u32;
+    }
+    tiff.extend([0; 4]);
+    tiff.extend(data);
+    let mut out = plain[..2].to_vec();
+    out.extend([0xff, 0xe1]);
+    out.extend((tiff.len() as u16 + 8).to_be_bytes());
+    out.extend(b"Exif\0\0");
+    out.extend(tiff);
+    out.extend(&plain[2..]);
+    out
+}
+
+fn env() -> Env {
+    let e = Env::new();
+    e.zip(
+        "takeout-001.zip",
+        &[
+            (format!("{YEAR}/plain.jpg"), jpeg()),
+            (format!("{YEAR}/camera.jpg"), with_exif()),
+            (format!("{YEAR}/broken.jpg"), b"not a picture".to_vec()),
+        ],
+    );
+    let export = e.export();
+    e.tps(&[
+        "--json",
+        "index",
+        export.to_str().unwrap(),
+        "--home-zone",
+        "Europe/Paris",
+    ])
+    .json();
+    e
+}
+
+fn item(e: &Env, name: &str) -> Value {
+    let v = e.tps(&["--json", "search", name]).json();
+    let id = v["items"][0]["id"].as_str().unwrap().to_string();
+    e.tps(&["--json", "show", &id]).json()
+}
+
+#[test]
+fn the_photo_says_its_camera_time_and_size() {
+    let e = env();
+    assert!(item(&e, "camera").get("taken").is_none());
+    let report = e.tps(&["--json", "scan"]).partial();
+    assert_eq!(report["schema"], "scan-report/v1");
+    assert_eq!(
+        (&report["scanned"], &report["failed"]),
+        (&2.into(), &1.into())
+    );
+
+    let v = item(&e, "camera");
+    assert_eq!(
+        (&v["make"], &v["model"]),
+        (&"Invented".into(), &"Model 1".into())
+    );
+    assert_eq!(v["taken"], "2021-06-01T09:30:00+02:00");
+    assert_eq!(v["time_source"], "camera");
+    assert_eq!((&v["width"], &v["height"]), (&300.into(), &600.into()));
+
+    // The small copy is upright too: red, once on the left, is now on top.
+    let small = image::open(v["small_copy"].as_str().unwrap())
+        .unwrap()
+        .to_rgb8();
+    let (top, bottom) = (small.get_pixel(150, 100), small.get_pixel(150, 500));
+    assert!(top[0] > 150 && bottom[2] > 150, "{top:?} {bottom:?}");
+    assert!(item(&e, "broken")["scan_error"].is_string());
+}
+
+#[test]
+fn a_run_goes_on_where_the_last_one_stopped() {
+    let e = env();
+    let run = |args: &[&str]| {
+        let mut all = vec!["--json", "scan", "--jobs", "1", "--small", "100"];
+        all.extend(args);
+        let v = e.tps(&all).document();
+        (
+            v["scanned"].as_u64().unwrap(),
+            v["failed"].as_u64().unwrap(),
+        )
+    };
+    let (a, b) = run(&["--limit", "1"]);
+    let (c, d) = run(&[]);
+    assert_eq!((a + c, b + d), (2, 1));
+    assert_eq!(run(&[]), (0, 0));
+    assert_eq!(run(&["--retry-failed"]), (0, 1));
+    let library = e.root.path().join("library");
+    assert!(!library.join("scratch").exists(), "scratch files are left");
+    let v = item(&e, "plain");
+    let small = image::open(v["small_copy"].as_str().unwrap()).unwrap();
+    assert_eq!((small.width(), small.height()), (100, 50));
+}
+
+#[test]
+fn it_stops_before_the_disk_is_full() {
+    let e = env();
+    let v = e
+        .tps(&["--json", "scan", "--keep-free", "1000000000"])
+        .partial();
+    assert_eq!((&v["scanned"], &v["left"]), (&0.into(), &3.into()));
+    assert!(v["stopped"].is_string());
+}
+
+#[test]
+fn photos_whose_zip_is_gone_are_counted_and_stay_to_be_scanned() {
+    let e = env();
+    let (zip, away) = (
+        e.export().join("takeout-001.zip"),
+        e.root.path().join("away"),
+    );
+    fs::rename(&zip, &away).unwrap();
+    let v = e.tps(&["--json", "scan"]).json();
+    assert_eq!((&v["scanned"], &v["zips_gone"]), (&0.into(), &3.into()));
+    fs::rename(&away, &zip).unwrap();
+    let v = e.tps(&["--json", "scan"]).partial();
+    assert_eq!((&v["scanned"], &v["failed"]), (&2.into(), &1.into()));
+}
+
+#[test]
+fn a_damaged_photo_keeps_no_other_out() {
+    let e = env();
+    e.zip(
+        "takeout-002.zip",
+        &[(
+            format!("{YEAR}/other.jpg"),
+            [jpeg(), b"more".to_vec()].concat(),
+        )],
+    );
+    e.index();
+    let zip = e.export().join("takeout-001.zip");
+    let time = fs::metadata(&zip).unwrap().modified().unwrap();
+    let mut bytes = fs::read(&zip).unwrap();
+    // In the first photo's bytes, so that its checksum is wrong.
+    bytes[200] ^= 0xff;
+    fs::write(&zip, bytes).unwrap();
+    let file = fs::File::options().write(true).open(&zip).unwrap();
+    file.set_modified(time).unwrap();
+    let v = e.tps(&["--json", "scan"]).partial();
+    assert_eq!(
+        (&v["scanned"], &v["failed"], &v["left"]),
+        (&2.into(), &2.into(), &0.into())
+    );
+    let why = item(&e, "plain")["scan_error"].clone();
+    assert!(why.as_str().unwrap().contains("checksum"), "{why}");
+}
+
+#[cfg(unix)]
+#[test]
+fn what_it_keeps_is_for_its_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = env();
+    let library = e.root.path().join("library");
+    fs::set_permissions(&library, fs::Permissions::from_mode(0o755)).unwrap();
+    e.tps(&["--json", "scan"]).partial();
+    let small = item(&e, "plain")["small_copy"].clone();
+    for path in [small.as_str().unwrap().into(), library.join("small")] {
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{}", path.display());
+    }
+}

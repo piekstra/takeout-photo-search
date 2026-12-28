@@ -3,17 +3,21 @@
 
 pub mod cli;
 mod events;
+mod fetch;
 mod filter;
 mod get;
 mod index;
 mod library;
 mod names;
+mod picture;
 mod place;
+mod scan;
 mod search;
 mod show;
 mod source;
 mod standard;
 mod times;
+mod tool;
 mod ziptoc;
 
 use pk_cli_core::CliError;
@@ -59,6 +63,10 @@ pub fn run(cli: &Cli) -> Result<Outcome, CliError> {
         }
         Command::Get(args) => {
             return get::run(&Library::open(&folder()?)?, args, json, cli.common.quiet);
+        }
+        Command::Scan(args) => {
+            let library = Library::open_to_change(&folder()?)?;
+            return scan::run(&library, args, json, cli.common.quiet);
         }
         Command::People => search::labels(&Library::open(&folder()?)?, Label::Person, json),
         Command::Albums => search::labels(&Library::open(&folder()?)?, Label::Album, json),
