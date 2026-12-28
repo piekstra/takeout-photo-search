@@ -9,14 +9,45 @@ Nothing leaves your machine unless you plug in a command that sends it.
 
 Unofficial; not affiliated with or endorsed by Google.
 
-**Status:** being built. [docs/DESIGN.md](docs/DESIGN.md) has the design and
-the order of work.
+**Status:** being built. Zips on disk can be indexed and looked at;
+[docs/DESIGN.md](docs/DESIGN.md) has what comes next.
 
-## Build
+## Install
 
 ```sh
 cargo install --git https://github.com/piekstra/takeout-photo-search --locked
 ```
+
+## Use
+
+```sh
+tps index ~/Takeout --home-zone Europe/Paris   # a zip, or a folder of zips
+tps status                                     # what the index holds
+tps show 0a1b                                  # one item, by the start of its id
+```
+
+`index` reads each zip's directory and the small JSON files beside the photos,
+not the photos, so a large export takes minutes. Run it again when more zips
+arrive: those already read are skipped, and a sidecar in one zip is matched to
+its photo in another.
+
+`--home-zone` is for photos that say nothing about their time zone. The place,
+the camera's own offset and the time in the file name come first. It is
+remembered: `tps status` shows it, and naming another one replaces it.
+
+A zip that cannot be read is named and the others are still read; the exit code
+is then 1. Zips moved to another folder are recognized and not read again.
+`--forget-missing` takes out what was in zips that are gone.
+
+The index is one SQLite file in `~/.local/share/takeout-photo-search`
+(`--library` or `TPS_LIBRARY` names another folder). `--json` works on every
+command.
+
+## Data
+
+Place names and time zones come from [GeoNames](https://www.geonames.org)
+([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), reduced by
+`scripts/build_gazetteer.py`.
 
 ## License
 

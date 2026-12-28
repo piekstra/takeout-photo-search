@@ -21,6 +21,12 @@ path = "src/main.rs"
 [dependencies]
 clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4"
+flate2 = "1"
+# The zone table is compiled in, so results do not depend on the system's.
+jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"] }
+regex = "1"
+# SQLite is compiled in, with FTS5.
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 pk-cli-core = { git = "https://github.com/piekstra/cli-common", tag = "v0.57.0" }
 pk-cli-selfupdate = { git = "https://github.com/piekstra/cli-common", tag = "v0.57.0" }
@@ -32,6 +38,7 @@ libc = "0.2"
 [dev-dependencies]
 assert_cmd = "2"
 tempfile = "3"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [profile.release]
 strip = true

@@ -12,7 +12,7 @@ use crate::{BIN, REPO};
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// What `info` lists as this CLI's commands.
-const CAPABILITIES: &[&str] = &[];
+const CAPABILITIES: &[&str] = &["index", "status", "show"];
 
 pub fn self_update(args: &SelfUpdateArgs, json: bool, quiet: bool) -> Result<(), CliError> {
     Updater {

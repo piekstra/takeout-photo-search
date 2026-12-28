@@ -100,7 +100,8 @@ fn separated_runs(s: &str) -> Vec<String> {
 }
 
 /// A synthetic number: one repeated digit, zeros then a few digits, a 555
-/// number, or a compact date (`20260304`, the shape scanner file names take).
+/// number, a round Unix time, a clock time, or a compact date (`20260304`, the shape scanner
+/// file names take).
 fn is_dummy_number(n: &str) -> bool {
     let first = n.chars().next().unwrap();
     let zeros = n.chars().take_while(|c| *c == '0').count();
@@ -108,7 +109,13 @@ fn is_dummy_number(n: &str) -> bool {
         && (n.starts_with("19") || n.starts_with("20"))
         && n[4..6].parse::<u32>().is_ok_and(|m| (1..=12).contains(&m))
         && n[6..8].parse::<u32>().is_ok_and(|d| (1..=31).contains(&d));
-    n.chars().all(|c| c == first)
+    // A round Unix time; no phone number's area code starts with 1.
+    let round_time = n.len() == 10 && n.starts_with('1') && n.ends_with("00");
+    // `hhmmss` and milliseconds, as Pixel phones name files, on the second.
+    let clock_time = n.len() == 9 && n.ends_with("000");
+    round_time
+        || clock_time
+        || n.chars().all(|c| c == first)
         || zeros + 3 >= n.len()
         || n.starts_with("555")
         || n.starts_with("1555")

@@ -1,0 +1,13 @@
+{
+  "title": "IMG_20210203_120000.jpg",
+  "description": "Boats in the harbour",
+  "imageViews": "3",
+  "creationTime": { "timestamp": "1612400000", "formatted": "Feb 4, 2021, 12:53:20 AM UTC" },
+  "photoTakenTime": { "timestamp": "1612353600", "formatted": "Feb 3, 2021, 12:00:00 PM UTC" },
+  "geoData": { "latitude": 64.13, "longitude": -21.89, "altitude": 5.0, "latitudeSpan": 0.0, "longitudeSpan": 0.0 },
+  "geoDataExif": { "latitude": 64.13, "longitude": -21.89, "altitude": 5.0, "latitudeSpan": 0.0, "longitudeSpan": 0.0 },
+  "people": [ { "name": "Person One" }, { "name": "Person Two" } ],
+  "url": "https://photos.google.com/photo/SYNTHETIC",
+  "googlePhotosOrigin": { "mobileUpload": { "deviceType": "ANDROID_PHONE" } },
+  "favorited": true
+}
