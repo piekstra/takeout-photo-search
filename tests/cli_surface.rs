@@ -7,7 +7,15 @@ use assert_cmd::Command;
 use serde_json::Value;
 
 /// Every command and subcommand, as `tps <these> --help` takes them.
-const COMMANDS: &[&[&str]] = &[&[], &["self-update"], &["completions"], &["info"]];
+const COMMANDS: &[&[&str]] = &[
+    &[],
+    &["index"],
+    &["status"],
+    &["show"],
+    &["self-update"],
+    &["completions"],
+    &["info"],
+];
 
 fn tps(args: &[&str]) -> Output {
     Command::cargo_bin("tps")

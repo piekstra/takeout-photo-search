@@ -1,0 +1,195 @@
+//! `tps show` and `tps status`.
+
+use pk_cli_core::{output, CliError};
+use rusqlite::{Connection, Row};
+use serde_json::{json, Map, Value};
+
+use crate::library::{db_error, Library};
+
+/// Set a field only when it has a value: the family omits unknown fields.
+fn put(o: &mut Map<String, Value>, key: &str, v: Option<impl Into<Value>>) {
+    if let Some(v) = v {
+        o.insert(key.into(), v.into());
+    }
+}
+
+/// `+05:30` for 330.
+fn offset(minutes: i32) -> String {
+    let sign = if minutes < 0 { '-' } else { '+' };
+    let m = minutes.abs();
+    format!("{sign}{:02}:{:02}", m / 60, m % 60)
+}
+
+/// One row of `items`, as every command prints it.
+pub fn item(db: &Connection, r: &Row) -> rusqlite::Result<Value> {
+    let id: String = r.get("id")?;
+    let mut o = Map::new();
+    o.insert("id".into(), json!(id));
+    put(&mut o, "kind", r.get::<_, Option<String>>("kind")?);
+    let local: Option<String> = r.get("taken_local")?;
+    let minutes: Option<i32> = r.get("offset_minutes")?;
+    let taken = local.map(|l| format!("{l}{}", minutes.map(offset).unwrap_or_default()));
+    let utc: Option<i64> = r.get("taken_utc")?;
+    let utc = utc
+        .and_then(|s| jiff::Timestamp::from_second(s).ok())
+        .map(|t| t.to_string());
+    put(&mut o, "taken", taken.or_else(|| utc.clone()));
+    put(&mut o, "taken_utc", utc);
+    for key in [
+        "zone",
+        "time_source",
+        "zone_source",
+        "place",
+        "region",
+        "country",
+    ] {
+        put(&mut o, key, r.get::<_, Option<String>>(key)?);
+    }
+    for key in ["lat", "lon"] {
+        put(&mut o, key, r.get::<_, Option<f64>>(key)?);
+    }
+    put(
+        &mut o,
+        "position_source",
+        r.get::<_, Option<String>>("position_source")?,
+    );
+    for (key, sql) in [
+        (
+            "people",
+            "SELECT person FROM item_people WHERE item = ?1 ORDER BY 1",
+        ),
+        (
+            "albums",
+            "SELECT album FROM item_albums WHERE item = ?1 ORDER BY 1",
+        ),
+    ] {
+        let names: Vec<String> = db
+            .prepare_cached(sql)?
+            .query_map([&id], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        if !names.is_empty() {
+            o.insert(key.into(), json!(names));
+        }
+    }
+    for key in ["caption", "name", "url", "motion_of"] {
+        put(&mut o, key, r.get::<_, Option<String>>(key)?);
+    }
+    put(&mut o, "bytes", r.get::<_, Option<i64>>("bytes")?);
+    for key in ["favorite", "archived", "trashed"] {
+        if r.get::<_, bool>(key)? {
+            o.insert(key.into(), json!(true));
+        }
+    }
+    Ok(Value::Object(o))
+}
+
+/// The one item an id, or the start of one, names.
+pub fn find(db: &Connection, id: &str) -> Result<Value, CliError> {
+    let id = id.to_ascii_lowercase();
+    if id.len() < 4 || !id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+        return Err(CliError::Usage(format!(
+            "`{}` is not an id; ids are printed by every command, and the first 4 characters or \
+             more will do",
+            id.escape_debug()
+        )));
+    }
+    let mut q = db
+        .prepare("SELECT * FROM items WHERE id = ?1 OR id GLOB ?1 || '*' ORDER BY id != ?1 LIMIT 2")
+        .map_err(db_error)?;
+    let found: Vec<Value> = q
+        .query_map([&id], |r| item(db, r))
+        .and_then(Iterator::collect)
+        .map_err(db_error)?;
+    match found.as_slice() {
+        [] => Err(CliError::NotFound(format!("no item {id} in the index"))),
+        [one] => Ok(one.clone()),
+        [one, ..] if one["id"] == id.as_str() => Ok(one.clone()),
+        _ => Err(CliError::Usage(format!(
+            "more than one item's id starts with {id}; give more of it"
+        ))),
+    }
+}
+
+pub fn show(library: &Library, id: &str, json: bool) -> Result<(), CliError> {
+    let db = &library.db;
+    let mut v = find(db, id)?;
+    let files: Vec<Value> = db
+        .prepare(
+            "SELECT a.name, m.folder, m.name FROM members m JOIN archives a ON a.id = m.archive
+             WHERE m.item = ?1 ORDER BY 1, 2, 3",
+        )
+        .and_then(|mut q| {
+            q.query_map([output::scalar(&v["id"])], |r| {
+                Ok(json!({
+                    "archive": r.get::<_, String>(0)?,
+                    "folder": r.get::<_, String>(1)?,
+                    "name": r.get::<_, String>(2)?,
+                }))
+            })?
+            .collect()
+        })
+        .map_err(db_error)?;
+    v["files"] = json!(files);
+    output::emit_one(json, "item", v);
+    Ok(())
+}
+
+pub fn status(library: &Library, json: bool) -> Result<(), CliError> {
+    let count = |sql: &str| -> Result<i64, CliError> {
+        library
+            .db
+            .query_row(sql, [], |r| r.get(0))
+            .map_err(db_error)
+    };
+    let one = |sql: &str| -> Result<Option<String>, CliError> {
+        library
+            .db
+            .query_row(sql, [], |r| r.get(0))
+            .map_err(db_error)
+    };
+    let mut o = Map::new();
+    o.insert(
+        "library".into(),
+        json!(library.folder.display().to_string()),
+    );
+    for (key, sql) in [
+        ("archives", "SELECT count(*) FROM archives"),
+        (
+            "archive_bytes",
+            "SELECT coalesce(sum(size), 0) FROM archives",
+        ),
+        ("photos", "SELECT count(*) FROM items WHERE kind = 'photo'"),
+        ("videos", "SELECT count(*) FROM items WHERE kind = 'video'"),
+        (
+            "with_sidecar",
+            "SELECT count(*) FROM items WHERE has_sidecar",
+        ),
+        (
+            "with_time",
+            "SELECT count(*) FROM items WHERE time_source IS NOT NULL",
+        ),
+        (
+            "with_position",
+            "SELECT count(*) FROM items WHERE lat IS NOT NULL",
+        ),
+        (
+            "with_people",
+            "SELECT count(DISTINCT item) FROM item_people",
+        ),
+        ("albums", "SELECT count(DISTINCT album) FROM item_albums"),
+    ] {
+        o.insert(key.into(), json!(count(sql)?));
+    }
+    put(
+        &mut o,
+        "first",
+        one("SELECT substr(min(taken_local), 1, 10) FROM items")?,
+    );
+    put(
+        &mut o,
+        "last",
+        one("SELECT substr(max(taken_local), 1, 10) FROM items")?,
+    );
+    output::emit_one(json, "library-status", Value::Object(o));
+    Ok(())
+}
