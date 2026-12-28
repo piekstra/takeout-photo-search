@@ -1,0 +1,38 @@
+[package]
+name = "takeout-photo-search"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+description = "Turn a Google Photos Takeout export, on disk or in Google Drive, into a local searchable index of photos and videos. Unofficial; not affiliated with Google."
+license = "AGPL-3.0-only"
+repository = "https://github.com/piekstra/takeout-photo-search"
+readme = "README.md"
+keywords = ["google-photos", "takeout", "photos", "search", "cli"]
+categories = ["command-line-utilities", "multimedia"]
+
+[lib]
+name = "takeout_photo_search"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tps"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive", "env"] }
+clap_complete = "4"
+serde_json = { version = "1", features = ["preserve_order"] }
+pk-cli-core = { git = "https://github.com/piekstra/cli-common", tag = "v0.57.0" }
+pk-cli-selfupdate = { git = "https://github.com/piekstra/cli-common", tag = "v0.57.0" }
+
+[target.'cfg(unix)'.dependencies]
+# SIGPIPE back to its default, so `tps search … | head` ends quietly.
+libc = "0.2"
+
+[dev-dependencies]
+assert_cmd = "2"
+tempfile = "3"
+
+[profile.release]
+strip = true
+lto = "thin"

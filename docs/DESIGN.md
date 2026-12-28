@@ -1,0 +1,129 @@
+# Design
+
+`tps` turns a Google Photos Takeout export into a local index of photos and
+videos that can be searched, and fetches single originals back out of the
+export. The export stays where it is, on disk or in Google Drive. Nothing in it
+is ever written, moved or deleted.
+
+## Decisions
+
+| Question | Choice | Why |
+|---|---|---|
+| Language | Rust, one binary | No Python environment to install for a tool that people share; the member of a family of CLIs with a common output contract (`piekstra-cli/1`) |
+| Repository, crate | `takeout-photo-search` | Says what it does; free on GitHub, crates.io, PyPI, npm and Homebrew when it was chosen |
+| Binary | `tps` | Short |
+| Store | One SQLite file with FTS5 | Portable, readable by anything, searched without a server |
+| Drive access | The `gdrv` command | It owns the Google sign-in, so `tps` holds no credential |
+| Video and sound | The `ffmpeg` and `ffprobe` commands | Every codec, no linking and no licence question for the binary |
+| Models | Commands the user plugs in, and local models with open licences | Nothing is sent anywhere unless the user configures it |
+
+## Reading a zip without downloading it
+
+A zip ends with a directory: every member's name, size, CRC-32 and offset.
+That is a few MB at the end of a 10 GB file. `tps` reads it with a byte range,
+records where each member lies, and from then on reads only the members it
+needs. A 2 MB video in a 10 GB zip costs 2 MB.
+
+Both kinds of source go through one operation, "these byte ranges of this
+archive": a seek on disk, `gdrv cat --range` for Drive. So there is no download
+step and no unpacking step, and the most a run holds on disk is the batch of
+members it is working on (`--scratch-limit`).
+
+**Ids.** An item's id is `<crc32>-<size>`, both in hexadecimal and both from
+the directory. It is the same in every export and every zip, copies of one file
+in several albums share it, and it is known before a byte of the file is read. Two different files with the same size and the same CRC-32 would be taken
+for one. In a library of 200,000 files the chance of one such pair is under one
+in 100,000. CRC-32 is not a defence against files made to collide.
+
+## Two passes
+
+| Pass | Reads | Gives |
+|---|---|---|
+| `tps index` | Each zip's directory and the JSON sidecars | Time, place, people, albums, descriptions, offsets. Minutes, for a library of any size |
+| `tps scan` | The photos and videos themselves | Size in pixels, camera, perceptual hash, small copies, video facts, contact sheets. Hours for a large library; can be limited to what a search finds |
+
+Later passes (`describe`, `transcribe`, `sounds`) work on what `scan` kept or
+fetch what they need, and take the same filters as `search`. Every pass records
+each item as it finishes, so it can be stopped at any time and carries on where
+it was.
+
+## Schema
+
+| Table | One row per | Holds |
+|---|---|---|
+| `archives` | zip | Source address, size, Drive id and md5 or file time, whether its directory and sidecars are read |
+| `members` | file in a zip | Archive, folder, name, offset, compressed size, method, item id |
+| `sidecars` | JSON sidecar | Folder, media name it is for, the fields used, the JSON itself |
+| `items` | photo or video | Everything derived: kind, time, zone, place, camera, size, hash |
+| `item_albums`, `item_people` | membership, label | |
+| `facts` | scanned item | What only the file itself says; kept apart so `items` can be rebuilt from `sidecars` and `facts` at any time |
+| `frames` | video frame kept | Time, why (scene or interval), file |
+| `texts` | piece of text | Item, source, text, start and end second, model, confidence |
+| `texts_fts` | | FTS5 over `texts` |
+
+`items` is derived. A sidecar that arrives in a later zip changes the photo in
+an earlier one, because matching always runs over everything read so far.
+
+**Sources of text**: `name`, `caption` (typed in Google Photos), `album`,
+`person`, `place`, `seen` (a model's description, per scene in a video), `said`
+(speech), `heard` (kinds of sound).
+
+## Time and place
+
+- Google's `photoTakenTime` is an instant in UTC. The zone comes from, in
+  order: the position; the camera's recorded offset; the local time in the file
+  name compared with the instant; `--home-zone`. `zone_source` says which.
+- Without a sidecar, the camera's time is used, then the file name's.
+  `time_source` says which.
+- Places come from the GeoNames table of towns over 1,000 inhabitants, built
+  into the binary. `--place` matches a name in it and everything within
+  `--within` km, so a photo from the next suburb is found too. The time zone is
+  that of the nearest town, which can be wrong close to a zone's border.
+
+## Commands
+
+```text
+tps index <SOURCE>...     a zip, a folder of zips, or gdrive:<profile>/<folder id>
+tps status                what is indexed, scanned, described
+tps search [WORDS]...     --from --to --place --near --person --album --kind
+                          --seen --said --heard --limit --json
+tps show <ID>             everything known about one item
+tps events                runs of photos close in time and place
+tps get <ID>...           the original, by its offset
+tps scan                  read the files: hashes, small copies, video facts
+tps describe              run your model command on photos and scenes
+tps audio <ID>            a video's sound, whole or --from/--to, as wav, flac or m4a
+tps transcribe            speech to text with a local model
+tps sounds                kinds of sound with a local model, with a score
+tps mirror <DESTINATION>  the index and small copies to a Drive folder or a disk
+```
+
+**Search.** Each word or quoted phrase must appear somewhere in what is known
+about an item; they need not be in the same text. `--seen`, `--said` and
+`--heard` limit a phrase to that source. A match in a video says at which
+second. Without words, the filters alone select.
+
+**Model command.** `describe` runs a command of the user's for each batch: a
+JSON document on its standard input (image paths, and time, place and labels),
+JSON lines on its standard output. `tps` ships the contract and a neutral
+example. The rubric, the model and the cost are the user's.
+
+## What the first version leaves out
+
+- `.tgz` exports and unpacked folders.
+- Recognising faces. Labels come from Google's sidecars only.
+- Search by image or by meaning (embeddings).
+- A graphical interface.
+- Writing metadata back into files.
+- Windows.
+
+## Order of work
+
+1. Index, status, show (zips on disk).
+2. Search and events.
+3. Drive sources and `get`.
+4. Scan: camera facts, hashes, same-moment groups, small copies.
+5. Describe.
+6. Video: facts, frames, contact sheets, motion photos.
+7. Audio: extraction, where there is sound, speech, kinds of sound.
+8. Mirror.
