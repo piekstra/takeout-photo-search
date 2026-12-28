@@ -28,6 +28,7 @@ tps search --person Ann --kind video --newest
 tps events --from 2021 --min 20                # runs close in time and place
 tps people                                     # face labels; also: tps albums
 tps scan --from 2021                           # read the photos themselves
+tps moments                                    # then: tps search --one-per-moment
 tps show 0a1b                                  # one item, by the start of its id
 tps get 0a1b -o ~/Desktop                      # its original
 tps search kite --ids | tps get - -o kites     # every original a search finds

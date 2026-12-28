@@ -46,6 +46,9 @@ pub enum Command {
     /// Read the photos themselves: camera, size, how they look, a small copy.
     /// Can be stopped at any time; the next run goes on where it was.
     Scan(ScanArgs),
+    /// Group scanned photos of the same moment: bursts, retakes, edited copies.
+    /// `search --one-per-moment` then shows one of each group.
+    Moments(MomentsArgs),
     /// The face labels in the index, with how many items each has.
     People,
     /// The albums in the index, with how many items each has.
@@ -175,6 +178,11 @@ pub struct SearchArgs {
     #[arg(long)]
     pub newest: bool,
 
+    /// Of photos of one moment, only the first. `tps moments` says once how to
+    /// group them; what is scanned later is grouped the same way.
+    #[arg(long)]
+    pub one_per_moment: bool,
+
     /// Print only the ids, one per line.
     #[arg(long, conflicts_with = "json")]
     pub ids: bool,
@@ -279,4 +287,17 @@ pub struct ScanArgs {
 
     #[command(flatten)]
     pub pass: PassArgs,
+}
+
+#[derive(Args, Debug)]
+pub struct MomentsArgs {
+    /// Photos farther apart in time are of different moments, unless others
+    /// in between join them.
+    #[arg(long, value_name = "SECONDS", default_value_t = 10)]
+    pub seconds: u32,
+
+    /// How many of the 64 bits of two photos' looks may differ. 0 is the
+    /// same picture; unrelated pictures differ in about 32.
+    #[arg(long, value_name = "BITS", default_value_t = 10)]
+    pub look_distance: u32,
 }

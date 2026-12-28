@@ -14,6 +14,7 @@ const COMMANDS: &[&[&str]] = &[
     &["events"],
     &["get"],
     &["scan"],
+    &["moments"],
     &["people"],
     &["albums"],
     &["status"],

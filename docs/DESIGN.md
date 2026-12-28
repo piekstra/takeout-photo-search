@@ -51,7 +51,7 @@ it was.
 
 | Table | One row per | Holds |
 |---|---|---|
-| `settings` | setting | The home zone; whether `items` is behind the rest; what they were derived with (this code and the table of places), so that another `tps` derives them again and says so |
+| `settings` | setting | The home zone; whether `items` is behind the rest; what they were derived with (this code and the table of places), so that another `tps` derives them again and says so; how `tps moments` groups, after which every later `index` and `scan` groups anew. Only `--one-per-moment` acts on the groups, so nothing turns them off |
 | `archives` | zip | Address, name, size, a stamp that changes when the file does, when it was read |
 | `members` | photo or video in a zip | Folder, name, item id, kind, CRC-32, size, compressed size, method, where it starts and ends |
 | `sidecars` | JSON sidecar | Folder, name, the title it is for, the JSON itself |
@@ -60,6 +60,7 @@ it was.
 | `item_albums`, `item_people` | membership, label | |
 | `facts` | scanned item | What only the file itself says; kept apart so `items` can be rebuilt from `sidecars` and `facts` at any time |
 | `frames` | video frame kept | Time, why (scene or interval), file |
+| `moments` | photo in a group of one moment | The id of the group's first photo. Derived with `items`, once `tps moments` has said how to group. In an item's JSON it is `moment`, an id for `show` and `get`; without it the photo is in no group |
 | `texts` | piece of text | Item, source, text, start and end second, model, confidence |
 | `texts_fts` | | FTS5 over `texts` |
 
@@ -99,13 +100,15 @@ tps index <SOURCE>...     a zip, a folder of zips, or gdrive:<profile>/<folder i
 tps status                what is indexed, scanned, described
 tps search [WORDS]...     --from --to --place --near --within --person --album
                           --kind --favorite --trashed --seen --said --heard
-                          --newest --limit --ids --json
+                          --one-per-moment --newest --limit --ids --json
 tps show <ID>             everything known about one item
 tps events                runs of photos close in time and place: --gap
                           --distance --min, and the filters of search
 tps people, tps albums    the labels, and how many items have each
 tps get <ID>...           the original, by its offset
 tps scan                  read the files: hashes, small copies, video facts
+tps moments               group scanned photos of one moment: --seconds
+                          --look-distance; then search --one-per-moment
 tps describe              run your model command on photos and scenes
 tps audio <ID>            a video's sound, whole or --from/--to, as wav, flac or m4a
 tps transcribe            speech to text with a local model

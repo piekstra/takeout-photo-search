@@ -208,9 +208,12 @@ pub fn look(image: &DynamicImage) -> u64 {
     let mut sorted = slow;
     sorted.sort_by(f32::total_cmp);
     let median = (sorted[K * K / 2 - 1] + sorted[K * K / 2]) / 2.0;
-    slow.iter()
-        .enumerate()
-        .fold(0, |bits, (i, v)| bits | (u64::from(*v > median) << i))
+    // Waves a picture does not have are noise around zero; without a margin a
+    // plain sky would hash to random bits.
+    let margin = slow.iter().fold(0f32, |m, v| m.max(v.abs())) / 100.0;
+    slow.iter().enumerate().fold(0, |bits, (i, v)| {
+        bits | (u64::from(*v > median + margin) << i)
+    })
 }
 
 #[cfg(test)]

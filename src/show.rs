@@ -89,6 +89,14 @@ pub fn item(db: &Connection, r: &Row) -> rusqlite::Result<Value> {
             put(&mut o, "scan_error", r.get::<_, Option<String>>("error")?);
             Ok(())
         });
+    let moment = db
+        .prepare_cached("SELECT moment FROM moments WHERE item = ?1")?
+        .query_row([&id], |r| r.get::<_, String>(0));
+    match moment {
+        Ok(m) => put(&mut o, "moment", Some(m)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => {}
+        Err(e) => return Err(e),
+    }
     match facts {
         Ok(()) | Err(rusqlite::Error::QueryReturnedNoRows) => {}
         Err(e) => return Err(e),
