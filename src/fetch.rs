@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use pk_cli_core::CliError;
 
+use crate::drive;
 use crate::get::Located;
 use crate::library::Library;
 use crate::names;
@@ -145,7 +146,7 @@ impl Drop for Scratch {
 #[derive(Default)]
 pub struct Unread {
     addresses: Vec<String>,
-    /// Drive did not take the sign-in: none of its archives can be read.
+    /// Drive is not asked any more: none of its archives can be read.
     refused: bool,
     /// This disk cannot be written.
     not_written: bool,
@@ -159,7 +160,7 @@ impl Unread {
         let Some(e) = &fetched.stopped else { return };
         self.addresses
             .extend(batch.first().map(|l| l.archive.address.clone()));
-        self.refused |= e.is_auth();
+        self.refused |= e.is_auth() || drive::is_off();
         self.not_written |= fetched.not_written;
         self.why = Some(e.message().to_string());
     }

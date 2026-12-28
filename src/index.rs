@@ -9,6 +9,7 @@ use rusqlite::{params, Connection, Transaction};
 use serde_json::{json, Value};
 
 use crate::cli::IndexArgs;
+use crate::drive;
 use crate::fetch;
 use crate::library::{db_error, write, Library};
 use crate::moments;
@@ -71,7 +72,7 @@ pub fn run(
     let mut warnings: Vec<Value> = Vec::new();
     let (mut read, mut unchanged) = (0, 0);
     // Why Drive could not be read, and how many zips that leaves.
-    let mut refused: Option<CliError> = None;
+    let mut unanswered: Option<CliError> = None;
     let mut not_reached = 0;
     for (i, archive) in found.iter().enumerate() {
         let same = |k: &Archive| k.address == archive.address && k.stamp == archive.stamp;
@@ -84,7 +85,7 @@ pub fn run(
             unchanged += 1;
             continue;
         }
-        if refused.is_some() && archive.is_in_drive() {
+        if drive::is_off() && archive.is_in_drive() {
             not_reached += 1;
             continue;
         }
@@ -107,20 +108,21 @@ pub fn run(
                     );
                 }
             }
-            // Then no other zip in Drive can be read either.
-            Err(e) if e.is_auth() => {
+            // Drive's fault, which says nothing about the zip.
+            Err(e)
+                if archive.is_in_drive()
+                    && matches!(e.base(), CliError::Auth(_) | CliError::Upstream(_)) =>
+            {
                 not_reached += 1;
                 warnings.push(json!({"archive": archive.name, "message": e.message()}));
-                refused = Some(e);
+                unanswered = Some(e);
             }
             Err(e) => warnings.push(json!({"archive": archive.name, "message": e.message()})),
         }
     }
     let mut forgotten = 0;
-    if args.forget_missing && refused.is_some() {
-        let message = "nothing is forgotten, since Google Drive could not be read";
-        warnings.push(json!({"archive": "--forget-missing", "message": message}));
-    } else if args.forget_missing {
+    let forget_skipped = args.forget_missing && unanswered.is_some();
+    if args.forget_missing && !forget_skipped {
         let named: HashSet<&str> = found.iter().map(|a| a.address.as_str()).collect();
         forgotten = forget_missing(&library.db, &listed, &named, quiet)?;
     }
@@ -138,6 +140,9 @@ pub fn run(
             );
         }
     }
+    if forget_skipped && !quiet {
+        eprintln!("nothing is forgotten, since Google Drive could not be read");
+    }
     let failed = total - read - unchanged - not_reached;
     let report = json!({
         "archives": total,
@@ -146,10 +151,11 @@ pub fn run(
         "failed": failed,
         "not_reached": not_reached,
         "forgotten": forgotten,
+        "forget_skipped": forget_skipped,
         "items": items,
         "warnings": warnings,
     });
-    if let (Some(e), 0) = (refused, read + unchanged + failed) {
+    if let (Some(e), 0) = (unanswered, read + unchanged + failed) {
         return Err(e);
     }
     if failed > 0 && read + unchanged + not_reached == 0 {

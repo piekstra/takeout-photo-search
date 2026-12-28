@@ -62,13 +62,14 @@ is then 1. Zips moved to another folder are recognized and not read again.
 `scan` and `listen` do the same: they leave the zip's files for the next run.
 `--forget-missing` takes out zips that are gone from the folders you name.
 
-When the sign-in to Google Drive lapses during a run, nothing more is asked of
-Drive. `index` still reads the zips on disk, counts the others as `not_reached`
-for the next run, and forgets nothing; `get` gives what it could not fetch the
-code `sign_in`. A read that brings nothing ends after five minutes
-(`TPS_GDRV_SILENCE` is that time in seconds). `search`, `show` and `status` never ask
-Drive: `status` counts the zips there as `archives_in_drive`, and only those on
-disk can be `archives_missing`.
+When the sign-in to Google Drive lapses during a run, or Drive does not answer
+twice in a row, nothing more is asked of Drive. `index` still reads the zips on
+disk, counts the others as `not_reached` for the next run, and forgets nothing;
+`get` gives what it could not fetch the code `sign_in` or `zip_unreadable`. A
+read that brings nothing ends after five minutes (`TPS_GDRV_SILENCE` is that
+time in seconds). `search`, `show` and `status` never ask Drive: `status` counts
+the zips there as `archives_in_drive`, and only those on disk can be
+`archives_missing`.
 
 In a search every word or quoted phrase must appear somewhere in what is known
 about a photo: its name, caption, albums, people and place. Words match by stem
