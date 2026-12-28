@@ -19,6 +19,7 @@ mod source;
 mod standard;
 mod times;
 mod tool;
+mod video;
 mod ziptoc;
 
 use pk_cli_core::CliError;

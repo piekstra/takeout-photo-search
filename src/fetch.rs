@@ -4,6 +4,7 @@
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use pk_cli_core::CliError;
 
@@ -11,6 +12,29 @@ use crate::get::Located;
 use crate::library::Library;
 use crate::names;
 use crate::ziptoc;
+
+/// Held by `index`, and by a pass that reads the files themselves.
+pub const INDEX: &str = "index";
+const PASS: &str = "pass";
+
+/// Keep others from doing the same work on a library until this is dropped.
+pub fn hold(library: &Library, work: &str) -> Result<File, CliError> {
+    let failed = |e: io::Error| CliError::Other(format!("cannot lock the library: {e}"));
+    let lock = File::create(library.folder.join(format!("{work}.lock"))).map_err(failed)?;
+    let mut locked = lock.try_lock();
+    if locked.is_err() {
+        // `is_busy` holds it for a moment.
+        std::thread::sleep(Duration::from_millis(100));
+        locked = lock.try_lock();
+    }
+    match locked {
+        Ok(()) => Ok(lock),
+        Err(fs::TryLockError::WouldBlock) => Err(CliError::Other(format!(
+            "another tps {work} is running on this library; run this one after it"
+        ))),
+        Err(fs::TryLockError::Error(e)) => Err(failed(e)),
+    }
+}
 
 /// Holds the library's one place for heavy work: two passes at once would
 /// both be slow and could fill the disk.
@@ -22,22 +46,7 @@ pub struct Scratch {
 impl Scratch {
     pub fn new(library: &Library) -> Result<Self, CliError> {
         let failed = |e: io::Error| CliError::Other(format!("cannot make a scratch folder: {e}"));
-        let lock = File::create(library.folder.join("pass.lock")).map_err(failed)?;
-        let mut locked = lock.try_lock();
-        if locked.is_err() {
-            // `is_busy` holds it for a moment.
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            locked = lock.try_lock();
-        }
-        match locked {
-            Ok(()) => {}
-            Err(fs::TryLockError::WouldBlock) => {
-                return Err(CliError::Other(
-                    "another tps pass is running on this library; run this one after it".into(),
-                ))
-            }
-            Err(fs::TryLockError::Error(e)) => return Err(failed(e)),
-        }
+        let lock = hold(library, PASS)?;
         let folder = library.folder.join("scratch");
         // What a run that was killed left behind.
         if folder.exists() {
@@ -63,10 +72,12 @@ impl Scratch {
     }
 }
 
-/// Whether a pass is running on the library in `folder`.
+/// Whether a run is under way that brings the index up to date at its end.
 pub fn is_busy(folder: &Path) -> bool {
-    let lock = File::open(folder.join("pass.lock"));
-    lock.is_ok_and(|l| matches!(l.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
+    [INDEX, PASS].iter().any(|work| {
+        let lock = File::open(folder.join(format!("{work}.lock")));
+        lock.is_ok_and(|l| matches!(l.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
+    })
 }
 
 impl Drop for Scratch {

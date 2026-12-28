@@ -1,4 +1,4 @@
-//! `tps scan`: read the photos themselves.
+//! `tps scan`: read the photos and videos themselves.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,7 +17,9 @@ use crate::filter::Filter;
 use crate::get::{locate, Located};
 use crate::index;
 use crate::library::{db_error, write, Library};
+use crate::names::{self, Kind};
 use crate::picture::{self, Camera};
+use crate::video::{self, Choice, Probe};
 use crate::Outcome;
 
 /// More small files than this at once gain nothing.
@@ -59,11 +61,22 @@ impl Fault {
     }
 }
 
+/// Where the frames of a video are kept.
+pub fn frames_folder(library: &Path, item: &str) -> PathBuf {
+    library.join("frames").join(&item[..2]).join(item)
+}
+
+pub fn frame_path(library: &Path, item: &str, at_ms: i64) -> PathBuf {
+    frames_folder(library, item).join(format!("{at_ms}.jpg"))
+}
+
 #[derive(Default)]
 struct Facts {
     camera: Camera,
     size: Option<(u32, u32)>,
     look: Option<u64>,
+    video: Option<Probe>,
+    frames: Vec<(i64, &'static str)>,
 }
 
 pub fn run(
@@ -73,6 +86,14 @@ pub fn run(
     quiet: bool,
 ) -> Result<Outcome, CliError> {
     let db = &library.db;
+    if args.frame_every.is_nan()
+        || args.frame_every <= 0.0
+        || !(0.0..=1.0).contains(&args.scene_score)
+    {
+        return Err(CliError::Usage(
+            "--frame-every is more than 0 seconds and --scene-score from 0 to 1".into(),
+        ));
+    }
     let filter = Filter::new(&args.filter)?;
     if !quiet {
         for note in &filter.notes {
@@ -90,10 +111,22 @@ pub fn run(
         // Scanned without a small copy, and now one is wanted.
         enough.push_str(" AND (facts.error IS NOT NULL OR facts.small > 0)");
     }
+    let mut left_out = 0;
+    let videos = if !video::can_read() {
+        left_out = videos_under(db, &filter)?;
+        if left_out > 0 && !quiet {
+            eprintln!("{left_out} videos are left out: ffmpeg and ffprobe are not installed");
+        }
+        "AND items.kind = 'photo'"
+    } else if args.motion {
+        ""
+    } else {
+        "AND items.motion_of IS NULL"
+    };
     let Pending { wanted, gone, all } = pending(
         db,
         &format!(
-            "items.kind = 'photo' AND {} AND NOT EXISTS
+            "{} {videos} AND NOT EXISTS
              (SELECT 1 FROM facts WHERE facts.item = items.id {enough})",
             filter.sql
         ),
@@ -123,7 +156,7 @@ pub fn run(
             args.pass.jobs(),
             |(l, path)| {
                 let path = path.as_ref().map_err(Clone::clone)?;
-                read(folder, l, path, args.small)
+                read(folder, l, path, args)
             },
             |(l, _), result| {
                 let result = match result.map_err(|e| e.or_full(folder)) {
@@ -173,6 +206,9 @@ pub fn run(
         "left": all - gone - scanned - failed,
         "zips_gone": gone,
     });
+    if left_out > 0 {
+        report["videos_left_out"] = json!(left_out);
+    }
     if let Some(why) = stopped {
         report["stopped"] = json!(why);
     }
@@ -186,6 +222,18 @@ pub fn run(
         }
     });
     Ok(outcome)
+}
+
+fn videos_under(db: &Connection, filter: &Filter) -> Result<i64, CliError> {
+    db.query_row(
+        &format!(
+            "SELECT count(*) FROM items WHERE {} AND items.kind = 'video'",
+            filter.sql
+        ),
+        params_from_iter(&filter.values),
+        |r| r.get(0),
+    )
+    .map_err(db_error)
 }
 
 /// What a pass has to do.
@@ -280,7 +328,11 @@ pub fn each_in_parallel<T: Sync, R: Send>(
     })
 }
 
-fn read(library: &Path, l: &Located, path: &Path, side: u32) -> Result<Facts, Fault> {
+fn read(library: &Path, l: &Located, path: &Path, args: &ScanArgs) -> Result<Facts, Fault> {
+    if names::kind(&l.name) == Some(Kind::Video) {
+        return read_video(library, l, path, args);
+    }
+    let side = args.small;
     let bytes = fs::read(path).map_err(|e| e.to_string())?;
     let camera = picture::camera(&bytes);
     let image = picture::open(path, &bytes, &camera)?;
@@ -294,6 +346,72 @@ fn read(library: &Path, l: &Located, path: &Path, side: u32) -> Result<Facts, Fa
         camera,
         size: Some((image.width(), image.height())),
         look: Some(picture::look(&image)),
+        ..Facts::default()
+    })
+}
+
+fn read_video(library: &Path, l: &Located, path: &Path, args: &ScanArgs) -> Result<Facts, Fault> {
+    let folder = path.with_extension("frames");
+    let facts = facts_of_video(library, l, path, &folder, args);
+    // Now, and not with the batch: the pictures come on top of its size.
+    let _ = fs::remove_dir_all(&folder);
+    facts
+}
+
+fn facts_of_video(
+    library: &Path,
+    l: &Located,
+    path: &Path,
+    folder: &Path,
+    args: &ScanArgs,
+) -> Result<Facts, Fault> {
+    let probe = video::probe(path)?;
+    let choice = Choice {
+        every_s: args.frame_every,
+        scene: args.scene_score,
+        most: args.max_frames,
+        // For how it looks, when no picture is kept.
+        side: args.small.max(args.frame_size).max(256),
+    };
+    let frames = video::frames(path, folder, probe.duration_s, choice)?;
+    let written = |to: PathBuf, jpeg: Vec<u8>| {
+        write_whole(&to, &jpeg)
+            .map_err(|e| Fault::Here(format!("cannot write {}: {e}", to.display())))
+    };
+    let kept = frames_folder(library, &l.item);
+    if kept.exists() {
+        fs::remove_dir_all(&kept).map_err(|e| e.to_string())?;
+    }
+    let mut look = None;
+    let mut pictures = Vec::new();
+    for f in &frames {
+        // Reduced one by one: forty 4K frames would be a gigabyte.
+        let mut image = f.open()?;
+        look = look.or_else(|| Some(picture::look(&image)));
+        if args.frame_size > 0 {
+            let jpeg = picture::small(&image, args.frame_size)?;
+            written(frame_path(library, &l.item, f.at_ms), jpeg)?;
+        }
+        if args.small > 0 {
+            if image.width().max(image.height()) > args.small {
+                image = image.thumbnail(args.small, args.small);
+            }
+            pictures.push(image);
+        }
+    }
+    if let Some(sheet) = video::sheet(&pictures, args.small) {
+        let jpeg = picture::small(&sheet, args.small)?;
+        written(small_path(library, &l.item), jpeg)?;
+    }
+    Ok(Facts {
+        camera: probe.camera.clone(),
+        size: Some((probe.width, probe.height)),
+        look,
+        video: Some(probe),
+        frames: match args.frame_size {
+            0 => Vec::new(),
+            _ => frames.iter().map(|f| (f.at_ms, f.why)).collect(),
+        },
     })
 }
 
@@ -316,10 +434,19 @@ fn store(
         Ok(f) => (f, None),
         Err(e) => (Facts::default(), Some(e)),
     };
+    let video = f.video.unwrap_or_default();
+    db.execute("DELETE FROM frames WHERE item = ?1", [item])
+        .map_err(db_error)?;
+    for (at_ms, why) in &f.frames {
+        db.prepare_cached("INSERT OR IGNORE INTO frames VALUES(?1, ?2, ?3)")
+            .and_then(|mut q| q.execute(params![item, at_ms, why]))
+            .map_err(db_error)?;
+    }
     db.prepare_cached(
         "INSERT OR REPLACE INTO facts(item, scanned_at, error, width, height, make, model,
-         camera_time, camera_offset, lat, lon, look, small)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+         camera_time, camera_offset, lat, lon, look, duration_s, fps, video_codec, audio_codec,
+         small)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
     )
     .and_then(|mut q| {
         q.execute(params![
@@ -335,6 +462,10 @@ fn store(
             f.camera.position.map(|p| p.0),
             f.camera.position.map(|p| p.1),
             f.look.map(|l| l as i64),
+            video.duration_s,
+            video.fps,
+            video.video_codec,
+            video.audio_codec,
             small,
         ])
     })

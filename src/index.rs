@@ -11,6 +11,7 @@ use rusqlite::{params, Connection, Transaction};
 use serde_json::{json, Value};
 
 use crate::cli::IndexArgs;
+use crate::fetch;
 use crate::library::{db_error, write, Library};
 use crate::moments;
 use crate::names::{self, Kind, Sidecars};
@@ -42,6 +43,7 @@ pub fn run(
     json: bool,
     quiet: bool,
 ) -> Result<Outcome, CliError> {
+    let _held = fetch::hold(library, fetch::INDEX)?;
     if let Some(zone) = &args.home_zone {
         jiff::tz::TimeZone::get(zone).map_err(|_| {
             CliError::Usage(format!(
@@ -482,7 +484,7 @@ pub fn resolve(db: &Connection, tell: bool) -> Result<(), CliError> {
         return Ok(());
     }
     if tell {
-        eprintln!("bringing the index up to date with this tps");
+        eprintln!("bringing the index up to date");
     }
     let home_zone = setting(db, HOME_ZONE)?;
     let members: Vec<Member> = db

@@ -63,9 +63,19 @@ copy (`--small` pixels, 0 for none). It takes the same filters as `search`, does
 only what is not done yet, and can be stopped at any time. It unpacks at most
 `--scratch-limit` GB at once and stops while `--keep-free` GB are still free.
 A photo that cannot be read, or a run that stopped early, makes the exit code 1.
+`--retry-failed` tries those again. `--again` reads everything again, which small
+copies of another size need.
 `show` then has the photo's `width`, `height`, `make`, `model` and the path of
 its `small_copy`, or a `scan_error`; `status` counts `scanned` and `scan_failed`.
 HEIC and camera raw files need `ffmpeg`, or on a Mac its own `sips`.
+
+Of a video, `scan` keeps its length, size and codecs, frames at scene changes
+and every `--frame-every` seconds, and a sheet of them as its small copy.
+`--scene-score`, `--max-frames` and `--frame-size` say which frames and how
+large. `--longer` and `--shorter` select by length in seconds, here and in
+`search`. This needs `ffmpeg` and `ffprobe`; without them videos are left out,
+which the run says, and photos are still scanned. The short videos of live and motion photos are tied to their photo and
+left out unless you give `--motion`.
 
 The library is a folder, `~/.local/share/takeout-photo-search` unless
 `--library` or `TPS_LIBRARY` names another: the index, which is one SQLite file,

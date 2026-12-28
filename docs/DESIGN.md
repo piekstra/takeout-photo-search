@@ -59,7 +59,7 @@ it was.
 | `items` | photo or video | Everything derived: kind, name, time, zone, position, place, caption, link, favorite, archived, trashed, the photo a motion video belongs to |
 | `item_albums`, `item_people` | membership, label | |
 | `facts` | scanned item | What only the file itself says; kept apart so `items` can be rebuilt from `sidecars` and `facts` at any time |
-| `frames` | video frame kept | Time, why (scene or interval), file |
+| `frames` | video frame kept | Time, why (`first`, `scene` or `interval`), file |
 | `moments` | photo in a group of one moment | The id of the group's first photo. Derived with `items`, once `tps moments` has said how to group. In an item's JSON it is `moment`, an id for `show` and `get`; without it the photo is in no group |
 | `texts` | piece of text | Item, source, text, start and end second, model, confidence |
 | `texts_fts` | | FTS5 over `texts` |
@@ -99,14 +99,16 @@ person and place; the passes add the others.
 tps index <SOURCE>...     a zip, a folder of zips, or gdrive:<profile>/<folder id>
 tps status                what is indexed, scanned, described
 tps search [WORDS]...     --from --to --place --near --within --person --album
-                          --kind --favorite --trashed --seen --said --heard
+                          --kind --longer --shorter --favorite --trashed --seen --said --heard
                           --one-per-moment --newest --limit --ids --json
 tps show <ID>             everything known about one item
 tps events                runs of photos close in time and place: --gap
                           --distance --min, and the filters of search
 tps people, tps albums    the labels, and how many items have each
 tps get <ID>...           the original, by its offset
-tps scan                  read the files: hashes, small copies, video facts
+tps scan                  read the files: hashes, small copies, video facts;
+                          --motion --frame-every --scene-score --max-frames
+                          --frame-size
 tps moments               group scanned photos of one moment: --seconds
                           --look-distance; then search --one-per-moment
 tps describe              run your model command on photos and scenes
