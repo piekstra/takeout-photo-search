@@ -19,6 +19,7 @@ use pk_cli_core::CliError;
 
 use cli::{Cli, Command};
 use library::Library;
+use search::Label;
 
 pub const BIN: &str = "tps";
 pub const REPO: &str = "piekstra/takeout-photo-search";
@@ -44,7 +45,7 @@ impl Outcome {
 /// Run one command.
 pub fn run(cli: &Cli) -> Result<Outcome, CliError> {
     let json = cli.common.json;
-    let folder = || library::folder(cli.library.as_deref());
+    let folder = || library::folder(cli.library.as_deref(), cli.common.quiet);
     match &cli.command {
         Command::Index(args) => {
             return index::run(&Library::create(&folder()?)?, args, json, cli.common.quiet);
@@ -55,8 +56,8 @@ pub fn run(cli: &Cli) -> Result<Outcome, CliError> {
         Command::Events(args) => {
             events::run(&Library::open(&folder()?)?, args, json, cli.common.quiet)
         }
-        Command::People => search::labels(&Library::open(&folder()?)?, "person", json),
-        Command::Albums => search::labels(&Library::open(&folder()?)?, "album", json),
+        Command::People => search::labels(&Library::open(&folder()?)?, Label::Person, json),
+        Command::Albums => search::labels(&Library::open(&folder()?)?, Label::Album, json),
         Command::Status => show::status(&Library::open(&folder()?)?, json),
         Command::Show { id } => show::show(&Library::open(&folder()?)?, id, json),
         Command::SelfUpdate(args) => standard::self_update(args, json, cli.common.quiet),

@@ -41,12 +41,11 @@ remembered: `tps status` shows it, and naming another one replaces it.
 
 A zip that cannot be read is named and the others are still read; the exit code
 is then 1. Zips moved to another folder are recognized and not read again.
-`--forget-missing` takes out what was in deleted zips; those on a disk that is
-not connected stay.
+`--forget-missing` takes out zips that are gone from the folders you name.
 
 In a search every word or quoted phrase must appear somewhere in what is known
 about a photo: its name, caption, albums, people and place. Words match by stem
-(`boats` finds `boat`). `--place` takes towns, regions and countries, and for a
+(`boats` finds `boat`), and `boat*` by how they start. `--place` takes towns, regions and countries, and for a
 town everything within `--within` km of it.
 
 The index is one SQLite file in `~/.local/share/takeout-photo-search`

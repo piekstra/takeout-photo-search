@@ -28,7 +28,8 @@ pub fn run(library: &Library, args: &SearchArgs, json: bool, quiet: bool) -> Res
         )
         .map_err(db_error)?;
     let direction = if args.newest { "DESC" } else { "ASC" };
-    let limit = match args.limit {
+    // Ids go to another program, which cannot tell that some are missing.
+    let limit = match args.limit.unwrap_or(if args.ids { 0 } else { 50 }) {
         0 => -1,
         n => n as i64,
     };
@@ -167,10 +168,16 @@ fn short(text: &Value) -> String {
     text.chars().take(79).chain(['…']).collect()
 }
 
-pub fn labels(library: &Library, record: &'static str, json: bool) -> Result<(), CliError> {
-    let table = match record {
-        "person" => "item_people",
-        _ => "item_albums",
+#[derive(Debug, Clone, Copy)]
+pub enum Label {
+    Person,
+    Album,
+}
+
+pub fn labels(library: &Library, label: Label, json: bool) -> Result<(), CliError> {
+    let (record, table) = match label {
+        Label::Person => ("person", "item_people"),
+        Label::Album => ("album", "item_albums"),
     };
     let sql = format!("SELECT {record}, count(*) FROM {table} GROUP BY 1 ORDER BY 2 DESC, 1");
     let rows = library

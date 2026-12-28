@@ -205,11 +205,15 @@ fn moved_zips_are_not_read_again_and_missing_ones_can_be_forgotten() {
 
     fs::remove_file(elsewhere.join("takeout-001.zip")).unwrap();
     assert_eq!(run(&[])["items"], 2);
-    let report = run(&["--forget-missing"]);
-    assert_eq!(
-        (&report["forgotten"], &report["items"]),
-        (&1.into(), &1.into())
-    );
+    let ran = e.tps(&["index", elsewhere.to_str().unwrap(), "--forget-missing"]);
+    assert!(ran.stderr.contains("takeout-001.zip"), "{}", ran.stderr);
+    let report = e.tps(&["--json", "status"]).json();
+    let left = [
+        &report["photos"],
+        &report["videos"],
+        &report["archives_missing"],
+    ];
+    assert_eq!(left, [1, 0, 0]);
 }
 
 #[test]
@@ -256,6 +260,8 @@ fn zips_on_a_disk_that_is_not_connected_are_not_forgotten() {
     e.index();
     let away = e.root.path().join("away");
     fs::rename(e.export(), &away).unwrap();
+    // The empty folder a disk leaves behind.
+    fs::create_dir(e.export()).unwrap();
     let other = e.root.path().join("other");
     fs::create_dir(&other).unwrap();
     fs::copy(away.join("takeout-002.zip"), other.join("new.zip")).unwrap();
@@ -279,6 +285,9 @@ fn items_another_tps_derived_are_derived_again() {
     )
     .unwrap();
     drop(db);
-    let v = e.tps(&["--json", "show", &id(PHOTO)]).json();
-    assert_eq!(v["place"], "Reykjavík");
+    let ran = e.tps(&["--json", "show", &id(PHOTO)]);
+    assert_eq!(ran.json()["place"], "Reykjavík");
+    assert!(ran.stderr.contains("up to date"), "{}", ran.stderr);
+    let again = e.tps(&["show", &id(PHOTO)]);
+    assert!(!again.stderr.contains("up to date"), "{}", again.stderr);
 }

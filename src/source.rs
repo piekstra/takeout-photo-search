@@ -85,12 +85,9 @@ impl Archive {
         local(Path::new(&self.address)).is_ok_and(|now| now.stamp == self.stamp)
     }
 
-    /// Whether it is certainly deleted: its folder is there and it is not.
-    pub fn is_deleted(&self) -> bool {
-        let path = Path::new(&self.address);
-        let absent =
-            fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-        absent && path.parent().is_some_and(Path::is_dir)
+    /// What its address says before the name.
+    pub fn folder(&self) -> Option<&str> {
+        self.address.rsplit_once('/').map(|(folder, _)| folder)
     }
 
     /// Hand each span to `each`, in order, as a reader of exactly its bytes.

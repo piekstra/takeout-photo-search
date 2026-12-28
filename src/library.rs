@@ -32,23 +32,36 @@ pub fn db_error(e: rusqlite::Error) -> CliError {
     CliError::Other(format!("the index: {e}"))
 }
 
+/// Where a library is, and whether opening it may say something.
+pub struct Folder {
+    pub path: PathBuf,
+    pub quiet: bool,
+}
+
 /// `--library`, else the user's data folder.
-pub fn folder(chosen: Option<&Path>) -> Result<PathBuf, CliError> {
+pub fn folder(chosen: Option<&Path>, quiet: bool) -> Result<Folder, CliError> {
     if let Some(p) = chosen {
-        return Ok(p.to_path_buf());
+        return Ok(Folder {
+            path: p.to_path_buf(),
+            quiet,
+        });
     }
     let from = |var: &str| std::env::var_os(var).filter(|v| !v.is_empty());
     let data = from("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| from("HOME").map(|h| PathBuf::from(h).join(".local/share")))
         .ok_or_else(|| CliError::Usage("HOME is not set; name a folder with --library".into()))?;
-    Ok(data.join("takeout-photo-search"))
+    Ok(Folder {
+        path: data.join("takeout-photo-search"),
+        quiet,
+    })
 }
 
 impl Library {
     /// Open the index to change it, making the folder and the index if they
     /// are not there.
-    pub fn create(folder: &Path) -> Result<Self, CliError> {
+    pub fn create(at: &Folder) -> Result<Self, CliError> {
+        let folder = at.path.as_path();
         let failed =
             |e: std::io::Error| CliError::Other(format!("cannot make {}: {e}", folder.display()));
         if !folder.exists() {
@@ -68,11 +81,12 @@ impl Library {
             .map_err(db_error)?;
         db.pragma_update(None, "foreign_keys", true)
             .map_err(db_error)?;
-        Self::brought_up_to_date(db, folder)
+        Self::brought_up_to_date(db, at)
     }
 
     /// Open an index that is there, to read it.
-    pub fn open(folder: &Path) -> Result<Self, CliError> {
+    pub fn open(at: &Folder) -> Result<Self, CliError> {
+        let folder = at.path.as_path();
         let path = folder.join("index.sqlite");
         if !path.is_file() {
             return Err(
@@ -83,7 +97,7 @@ impl Library {
         let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)
             .map_err(db_error)?;
         db.busy_timeout(PATIENCE).map_err(db_error)?;
-        let library = Self::brought_up_to_date(db, folder)?;
+        let library = Self::brought_up_to_date(db, at)?;
         library
             .db
             .pragma_update(None, "query_only", true)
@@ -91,7 +105,8 @@ impl Library {
         Ok(library)
     }
 
-    fn brought_up_to_date(db: Connection, folder: &Path) -> Result<Self, CliError> {
+    fn brought_up_to_date(db: Connection, at: &Folder) -> Result<Self, CliError> {
+        let folder = at.path.as_path();
         db.create_scalar_function(
             "km",
             4,
@@ -115,10 +130,7 @@ impl Library {
                     .map_err(db_error)?;
             }
             tx.commit().map_err(db_error)?;
-            if had > 0 {
-                eprintln!("bringing the index up to date with this tps");
-            }
-            index::resolve_if_stale(&db)?;
+            index::resolve(&db, had > 0 && !at.quiet)?;
         } else if had > STEPS.len() {
             return Err(CliError::Other(format!(
                 "the index in {} was made by a newer tps",
@@ -126,8 +138,7 @@ impl Library {
             ))
             .with_remedy("run `tps self-update`"));
         } else if index::derived_otherwise(&db)? {
-            eprintln!("bringing the index up to date with this tps");
-            index::resolve_if_stale(&db)?;
+            index::resolve(&db, !at.quiet)?;
         }
         Ok(Library {
             db,
@@ -183,16 +194,20 @@ mod tests {
     #[test]
     fn an_index_of_a_newer_tps_is_refused_and_one_opened_twice_is_kept() {
         let dir = tempfile::tempdir().unwrap();
-        let library = Library::create(dir.path()).unwrap();
+        let at = Folder {
+            path: dir.path().to_path_buf(),
+            quiet: true,
+        };
+        let library = Library::create(&at).unwrap();
         index::set(&library.db, "kept", "yes").unwrap();
         drop(library);
-        let again = Library::create(dir.path()).unwrap();
+        let again = Library::create(&at).unwrap();
         assert_eq!(version(&again.db).unwrap(), STEPS.len());
         let kept = index::setting(&again.db, "kept").unwrap();
         assert_eq!(kept.as_deref(), Some("yes"));
         let newer = STEPS.len() as i64 + 1;
         again.db.pragma_update(None, "user_version", newer).unwrap();
-        let refused = Library::open(dir.path()).err().unwrap();
+        let refused = Library::open(&at).err().unwrap();
         assert!(refused.message().contains("newer"));
     }
 }

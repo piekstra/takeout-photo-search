@@ -3,7 +3,7 @@
 mod support;
 
 use serde_json::{json, Value};
-use support::{sidecar, Env, YEAR};
+use support::{fixture, sidecar, Env, ALBUM, YEAR};
 
 struct Photo {
     name: &'static str,
@@ -71,6 +71,14 @@ fn env() -> Env {
             ]),
         ));
     }
+    // Two of them are also in an album.
+    for p in &PHOTOS[..2] {
+        files.push((format!("{ALBUM}/{}", p.name), p.title.as_bytes().to_vec()));
+    }
+    files.push((
+        format!("{ALBUM}/metadata.json"),
+        fixture("album-metadata.json"),
+    ));
     e.zip("takeout-001.zip", &files);
     e.index();
     e
@@ -126,11 +134,19 @@ fn filters_combine() {
     assert_eq!(found(&e, &["--person", "Two", "dog"]), "b.mp4");
     assert_eq!(found(&e, &["--person", "One", "--person", "Two"]), "");
     assert_eq!(found(&e, &["--favorite"]), "c.jpg");
+    assert_eq!(found(&e, &["--favorite", "--person", "one"]), "c.jpg");
+    assert_eq!(found(&e, &["--album", "day out"]), "a.jpg b.mp4");
     assert_eq!(
-        found(&e, &["--seen", "boat"]),
-        "",
-        "a caption is not `seen`"
+        found(&e, &["--album", "harbour", "--person", "Two"]),
+        "b.mp4"
     );
+    for source in ["--seen", "--said", "--heard"] {
+        assert_eq!(
+            found(&e, &[source, "boat"]),
+            "",
+            "a caption is none of them"
+        );
+    }
 }
 
 #[test]
@@ -154,15 +170,17 @@ fn a_result_says_where_the_words_are() {
 #[test]
 fn what_cannot_be_read_is_said() {
     let e = env();
-    for bad in [
-        &["search", "--from", "july"][..],
-        &["search", "--from", "2022", "--to", "2021"],
-        &["search", "--near", "somewhere"],
-        &["search", "?!"],
-        &["search", "--within", "0"],
-        &["events", "--gap", "0"],
+    for (bad, why) in [
+        (&["search", "--from", "july"][..], "july"),
+        (&["search", "--from", "2022", "--to", "2021"], "after --to"),
+        (&["search", "--near", "somewhere"], "LAT,LON"),
+        (&["search", "?!"], "?!"),
+        (&["search", "--within", "0"], "--within"),
+        (&["events", "--gap", "0"], "--gap"),
     ] {
-        assert_eq!(e.tps(bad).code, 2, "{bad:?}");
+        let ran = e.tps(bad);
+        assert_eq!(ran.code, 2, "{bad:?}");
+        assert!(ran.stderr.contains(why), "{bad:?}: {}", ran.stderr);
     }
     let unknown = e.tps(&["search", "--place", "Reykjav"]);
     assert_eq!(unknown.code, 4);
@@ -207,5 +225,7 @@ fn labels_are_counted() {
     let e = env();
     let v = e.tps(&["--json", "people"]).json();
     assert_eq!(v["items"][0], json!({"name": "Person One", "items": 2}));
-    assert_eq!(e.tps(&["--json", "albums"]).json()["items"], json!([]));
+    let v = e.tps(&["--json", "albums"]).json();
+    let album = json!({"name": "Harbour: a day out", "items": 2});
+    assert_eq!(v["items"], json!([album]));
 }

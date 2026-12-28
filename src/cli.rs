@@ -71,8 +71,9 @@ pub struct IndexArgs {
     #[arg(long, value_name = "ZONE")]
     pub home_zone: Option<String>,
 
-    /// Also take out of the index what was in zips that are deleted. Those on
-    /// a disk that is not connected stay.
+    /// Also take out of the index the zips that are gone from the folders
+    /// given here. Those from other folders stay: their disk may only not be
+    /// connected.
     #[arg(long)]
     pub forget_missing: bool,
 }
@@ -80,7 +81,8 @@ pub struct IndexArgs {
 /// Which items a command is about. Different filters must all hold.
 #[derive(Args, Debug, Default, Clone)]
 pub struct FilterArgs {
-    /// Words or quoted phrases; `boat*` matches the start of a word.
+    /// Words or quoted phrases, all of which must be found. A star at the end
+    /// matches the start of a word: `boat*`. Nothing else is special.
     #[arg(value_name = "WORDS")]
     pub words: Vec<String>,
 
@@ -123,6 +125,7 @@ pub struct FilterArgs {
     #[arg(long, value_name = "TITLE", help_heading = "Filters")]
     pub album: Vec<String>,
 
+    /// Only photos, or only videos.
     #[arg(long, value_enum, help_heading = "Filters")]
     pub kind: Option<KindArg>,
 
@@ -158,9 +161,9 @@ pub struct SearchArgs {
     #[command(flatten)]
     pub filter: FilterArgs,
 
-    /// The most to print; 0 for all.
-    #[arg(long, default_value_t = 50)]
-    pub limit: usize,
+    /// The most to print; 0 for all. Default: 50, or all with --ids.
+    #[arg(long, value_name = "N")]
+    pub limit: Option<usize>,
 
     /// Newest first instead of oldest first.
     #[arg(long)]

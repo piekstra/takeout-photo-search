@@ -3,6 +3,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use std::path::Path;
+
 use jiff::Timestamp;
 use pk_cli_core::{output, CliError};
 use rusqlite::{params, Connection, Transaction};
@@ -51,8 +53,12 @@ pub fn run(
         }
     }
     let mut found: Vec<Archive> = Vec::new();
+    let mut listed: HashSet<String> = HashSet::new();
     for s in &args.sources {
         for a in source::archives(s)? {
+            if Path::new(s).is_dir() {
+                listed.extend(a.folder().map(str::to_string));
+            }
             if !found.iter().any(|f| f.address == a.address) {
                 found.push(a);
             }
@@ -99,7 +105,7 @@ pub fn run(
     }
     let mut forgotten = 0;
     if args.forget_missing {
-        forgotten = forget_missing(&library.db, quiet)?;
+        forgotten = forget_missing(&library.db, &listed, quiet)?;
     }
     resolve_if_stale(&library.db)?;
     let items: i64 = library
@@ -194,12 +200,19 @@ fn relocate(db: &Connection, from: &Archive, to: &Archive) -> Result<(), CliErro
     tx.commit().map_err(db_error)
 }
 
-/// Take out the zips that are certainly deleted. One on a disk that is not
-/// connected, or that cannot be asked about, stays.
-fn forget_missing(db: &Connection, quiet: bool) -> Result<usize, CliError> {
+/// Take out the zips that are gone from the folders this run listed. Of any
+/// other it cannot be told whether it is deleted or its disk not connected.
+fn forget_missing(
+    db: &Connection,
+    listed: &HashSet<String>,
+    quiet: bool,
+) -> Result<usize, CliError> {
     let tx = write(db)?;
     let mut forgotten = 0;
-    for a in known(&tx)?.iter().filter(|a| a.is_deleted()) {
+    for a in known(&tx)?
+        .iter()
+        .filter(|a| !a.is_there() && a.folder().is_some_and(|f| listed.contains(f)))
+    {
         if !quiet {
             eprintln!("forgotten: {}", a.address);
         }
@@ -428,10 +441,14 @@ struct Item {
 }
 
 pub fn resolve_if_stale(db: &Connection) -> Result<(), CliError> {
-    if setting(db, STALE)?.as_deref() == Some("1") || derived_otherwise(db)? {
-        resolve(db)?;
+    match is_stale(db)? {
+        true => resolve(db, false),
+        false => Ok(()),
     }
-    Ok(())
+}
+
+fn is_stale(db: &Connection) -> Result<bool, CliError> {
+    Ok(setting(db, STALE)?.as_deref() == Some("1") || derived_otherwise(db)?)
 }
 
 /// What items are derived with: this code and the table of places. Raise the
@@ -448,9 +465,16 @@ pub fn derived_otherwise(db: &Connection) -> Result<bool, CliError> {
 
 /// Rebuild `items` from everything read so far. A sidecar can be in another
 /// zip than its photo, so matching always runs over all of them.
-fn resolve(db: &Connection) -> Result<(), CliError> {
+pub fn resolve(db: &Connection, tell: bool) -> Result<(), CliError> {
     let tx = write(db)?;
     let db = &tx;
+    if !is_stale(db)? {
+        // Another run did it while this one waited.
+        return Ok(());
+    }
+    if tell {
+        eprintln!("bringing the index up to date with this tps");
+    }
     let home_zone = setting(db, HOME_ZONE)?;
     let members: Vec<Member> = db
         .prepare(
