@@ -181,7 +181,7 @@ pub fn run(
         if unread.skips(&batch) {
             continue;
         }
-        if let Some(why) = short_of_space(library, &args.pass, &batch) {
+        if let Some(why) = short_of_space(library, &args.pass, unpacked(&batch)) {
             stopped = Some(why);
             break;
         }
@@ -335,10 +335,14 @@ pub fn pending(
     Ok(Pending { wanted, gone, all })
 }
 
-/// Why the next batch must not be fetched, if so.
-pub fn short_of_space(library: &Library, pass: &PassArgs, batch: &[Located]) -> Option<String> {
+/// What a batch takes once it is unpacked.
+pub fn unpacked(batch: &[Located]) -> u64 {
+    batch.iter().map(|l| l.packed.size).sum()
+}
+
+/// Why the next batch, which needs so many bytes, must not be fetched, if so.
+pub fn short_of_space(library: &Library, pass: &PassArgs, needs: u64) -> Option<String> {
     let free = free_bytes(&library.folder)?;
-    let needs: u64 = batch.iter().map(|l| l.packed.size).sum();
     (free < needs.saturating_add(pass.keep_free_bytes())).then(|| {
         format!(
             "{} GB is free, and --keep-free asks for {} GB",
@@ -461,12 +465,14 @@ fn facts_of_video(
     let mut sound_lost = None;
     if args.keep_sound && probe.audio_codec.is_some() {
         let made = path.with_extension("sound.m4a");
-        let kept = sound::keep(path, &made)
-            .and_then(|()| fs::read(&made).map_err(|e| format!("its sound: {e}")));
-        let _ = fs::remove_file(&made);
-        match kept {
-            Ok(bytes) => written(sound_path(library, &l.item), bytes)?,
-            Err(why) => sound_lost = Some(why),
+        match sound::keep(path, &made) {
+            // Moved, so that a run that is killed leaves nothing beside it.
+            Ok(()) => put(&made, &sound_path(library, &l.item))
+                .map_err(|e| Fault::Here(format!("cannot keep its sound: {e}")))?,
+            Err(why) => {
+                let _ = fs::remove_file(&made);
+                sound_lost = Some(why);
+            }
         }
     }
     Ok(Facts {
@@ -480,6 +486,12 @@ fn facts_of_video(
             _ => frames.iter().map(|f| (f.at_ms, f.why)).collect(),
         },
     })
+}
+
+/// Move a file to a folder of the same disk that may not be there yet.
+fn put(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to.parent().unwrap_or(Path::new(".")))?;
+    fs::rename(from, to)
 }
 
 /// Write a file so that it is there whole or not at all.

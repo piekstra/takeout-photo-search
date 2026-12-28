@@ -82,6 +82,7 @@ fn kept_sound_is_listened_to_without_the_video() {
     let tone = id(&e, "tone");
     let kept = e.root.path().join("library/sound").join(&tone[..2]);
     assert!((length(&kept.join(format!("{tone}.m4a"))) - 6.0).abs() < 0.2);
+    assert_eq!(fs::read_dir(&kept).unwrap().count(), 1);
     // The zip is there but its bytes are not the video's any more.
     let zip = e.export().join("takeout-001.zip");
     let (times, size) = (fs::metadata(&zip).unwrap(), fs::read(&zip).unwrap().len());

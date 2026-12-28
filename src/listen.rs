@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use pk_cli_core::{output, CliError};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::json;
 
 use crate::cli::{AudioArgs, ListenArgs};
@@ -18,7 +18,7 @@ use crate::get::{locate, name_without_replacing, plain_name, Located};
 use crate::kinds::{self, Ears, KINDS_RATE, SPECIES_RATE};
 use crate::library::{db_error, write, Library};
 use crate::models;
-use crate::scan::{each_in_parallel, pending, short_of_space, sound_path, Pending};
+use crate::scan::{each_in_parallel, pending, short_of_space, sound_path, unpacked, Pending};
 use crate::show;
 use crate::sound::{self, Loud, Wav};
 use crate::speech::{self, Speech};
@@ -151,18 +151,24 @@ pub fn run(
     let (kept, others): (Vec<_>, Vec<_>) = wanted.into_iter().partition(is_kept);
     let from_zips = |wanted: Vec<Located>| {
         let batches = batches(wanted, args.pass.scratch_bytes(), MOST_IN_BATCH);
-        batches.into_iter().map(|b| (false, b))
+        batches.into_iter().map(|b| (false, unpacked(&b), b))
     };
-    let mut queue: VecDeque<(bool, Vec<Located>)> = kept
-        .chunks(MOST_IN_BATCH)
-        .map(|b| (true, b.to_vec()))
-        .chain(from_zips(others))
-        .collect();
-    while let Some((kept, batch)) = queue.pop_front() {
+    let mut sizes = Vec::new();
+    for l in &kept {
+        sizes.push(size_as_sound(db, folder, l)?);
+    }
+    // Each with whether it is of kept sound, and the bytes it needs.
+    let mut queue: VecDeque<(bool, u64, Vec<Located>)> =
+        in_groups(kept, &sizes, args.pass.scratch_bytes(), MOST_IN_BATCH)
+            .into_iter()
+            .map(|(needs, b)| (true, needs, b))
+            .chain(from_zips(others))
+            .collect();
+    while let Some((kept, needs, batch)) = queue.pop_front() {
         if !kept && unread.skips(&batch) {
             continue;
         }
-        if let Some(why) = short_of_space(library, &args.pass, &batch) {
+        if let Some(why) = short_of_space(library, &args.pass, needs) {
             stopped = Some(why);
             break;
         }
@@ -340,6 +346,37 @@ pub fn run(
         }
     });
     Ok(outcome)
+}
+
+/// What kept sound takes while it is listened to: its copy, and the wav made of
+/// it, which is much larger.
+fn size_as_sound(db: &Connection, library: &Path, l: &Located) -> Result<u64, CliError> {
+    let copy = std::fs::metadata(sound_path(library, &l.item)).map_or(0, |m| m.len());
+    let length_s: Option<f64> = db
+        .prepare_cached("SELECT duration_s FROM facts WHERE item = ?1")
+        .and_then(|mut q| q.query_row([&l.item], |r| r.get(0)).optional())
+        .map_err(db_error)?
+        .flatten();
+    let wav = length_s.map_or(l.packed.size, |s| {
+        (s * f64::from(speech::RATE) * 2.0) as u64
+    });
+    Ok(copy + wav)
+}
+
+/// In groups of at most `limit` bytes and `most` elements, each with its size.
+/// One that is larger is a group of its own.
+fn in_groups<T>(all: Vec<T>, sizes: &[u64], limit: u64, most: usize) -> Vec<(u64, Vec<T>)> {
+    let mut out: Vec<(u64, Vec<T>)> = Vec::new();
+    for (one, size) in all.into_iter().zip(sizes) {
+        match out.last_mut() {
+            Some((held, group)) if *held + size <= limit && group.len() < most => {
+                *held += size;
+                group.push(one);
+            }
+            _ => out.push((*size, vec![one])),
+        }
+    }
+    out
 }
 
 /// A video with something to hear, for the models.
@@ -530,4 +567,17 @@ pub fn loud_of(db: &Connection, item: &str) -> Result<Vec<serde_json::Value>, Cl
             .collect()
         })
         .map_err(db_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn groups_stay_under_both_limits() {
+        let of = |limit, most| in_groups(vec!["a", "b", "c", "d"], &[4, 5, 20, 1], limit, most);
+        let (ab, c, d) = ((9, vec!["a", "b"]), (20, vec!["c"]), (1, vec!["d"]));
+        assert_eq!(of(10, 9), [ab, c.clone(), d.clone()]);
+        assert_eq!(of(10, 1), [(4, vec!["a"]), (5, vec!["b"]), c, d]);
+    }
 }
