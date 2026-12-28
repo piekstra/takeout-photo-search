@@ -43,6 +43,9 @@ pub enum Command {
     /// Copy originals out of the export. Only their own bytes are read, not
     /// the whole zip.
     Get(GetArgs),
+    /// Read the photos themselves: camera, size, how they look, a small copy.
+    /// Can be stopped at any time; the next run goes on where it was.
+    Scan(ScanArgs),
     /// The face labels in the index, with how many items each has.
     People,
     /// The albums in the index, with how many items each has.
@@ -205,4 +208,75 @@ pub struct GetArgs {
     /// The folder to write to.
     #[arg(short, long, value_name = "FOLDER", default_value = ".")]
     pub output: PathBuf,
+}
+
+/// How a pass over many files uses the machine.
+#[derive(Args, Debug)]
+pub struct PassArgs {
+    /// Do at most this many items in this run; 0 for all.
+    #[arg(long, value_name = "N", default_value_t = 0, help_heading = "Limits")]
+    pub limit: usize,
+
+    /// The most disk space for files being worked on. One larger file is
+    /// worked on alone.
+    #[arg(
+        long,
+        value_name = "GB",
+        default_value_t = 2.0,
+        help_heading = "Limits"
+    )]
+    pub scratch_limit: f64,
+
+    /// Stop when less than this would stay free on the disk.
+    #[arg(
+        long,
+        value_name = "GB",
+        default_value_t = 20.0,
+        help_heading = "Limits"
+    )]
+    pub keep_free: f64,
+
+    /// How many files to work on at once. Default: half the processor cores.
+    #[arg(long, value_name = "N", help_heading = "Limits")]
+    pub jobs: Option<usize>,
+}
+
+impl PassArgs {
+    pub fn scratch_bytes(&self) -> u64 {
+        (self.scratch_limit.max(0.0) * 1e9) as u64
+    }
+
+    pub fn keep_free_bytes(&self) -> u64 {
+        (self.keep_free.max(0.0) * 1e9) as u64
+    }
+
+    pub fn jobs(&self) -> usize {
+        self.jobs.map(|j| j.max(1)).unwrap_or_else(|| {
+            let cores = std::thread::available_parallelism().map_or(2, usize::from);
+            (cores / 2).max(1)
+        })
+    }
+}
+
+#[derive(Args, Debug)]
+pub struct ScanArgs {
+    #[command(flatten)]
+    pub filter: FilterArgs,
+
+    /// The longest side of the small copies kept in the library, in pixels;
+    /// 0 keeps none.
+    #[arg(long, value_name = "PIXELS", default_value_t = 1024)]
+    pub small: u32,
+
+    /// Also try again what an earlier run could not read.
+    #[arg(long)]
+    pub retry_failed: bool,
+
+    /// Also read again what is scanned already, such as for small copies of
+    /// another size.
+    #[arg(long)]
+    pub again: bool,
+
+    #[command(flatten)]
+    pub pass: PassArgs,
 }

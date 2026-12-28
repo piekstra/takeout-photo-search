@@ -13,6 +13,7 @@ const COMMANDS: &[&[&str]] = &[
     &["search"],
     &["events"],
     &["get"],
+    &["scan"],
     &["people"],
     &["albums"],
     &["status"],

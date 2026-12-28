@@ -6,6 +6,7 @@ use serde_json::{json, Map, Value};
 
 use crate::index;
 use crate::library::{db_error, Library};
+use crate::scan::small_path;
 
 /// Set a field only when it has a value: the family omits unknown fields.
 fn put(o: &mut Map<String, Value>, key: &str, v: Option<impl Into<Value>>) {
@@ -76,6 +77,22 @@ pub fn item(db: &Connection, r: &Row) -> rusqlite::Result<Value> {
         put(&mut o, key, r.get::<_, Option<String>>(key)?);
     }
     put(&mut o, "bytes", r.get::<_, Option<i64>>("bytes")?);
+    let facts = db
+        .prepare_cached("SELECT width, height, make, model, error FROM facts WHERE item = ?1")?
+        .query_row([&id], |r| {
+            for key in ["width", "height"] {
+                put(&mut o, key, r.get::<_, Option<i64>>(key)?);
+            }
+            for key in ["make", "model"] {
+                put(&mut o, key, r.get::<_, Option<String>>(key)?);
+            }
+            put(&mut o, "scan_error", r.get::<_, Option<String>>("error")?);
+            Ok(())
+        });
+    match facts {
+        Ok(()) | Err(rusqlite::Error::QueryReturnedNoRows) => {}
+        Err(e) => return Err(e),
+    }
     for key in ["favorite", "archived", "trashed"] {
         if r.get::<_, bool>(key)? {
             o.insert(key.into(), json!(true));
@@ -131,6 +148,10 @@ pub fn show(library: &Library, id: &str, json: bool) -> Result<(), CliError> {
         })
         .map_err(db_error)?;
     v["files"] = json!(files);
+    let small = small_path(&library.folder, &output::scalar(&v["id"]));
+    if small.is_file() {
+        v["small_copy"] = json!(small.display().to_string());
+    }
     output::emit_one(json, "item", v);
     Ok(())
 }
@@ -176,6 +197,14 @@ pub fn status(library: &Library, json: bool) -> Result<(), CliError> {
         (
             "with_people",
             "SELECT count(DISTINCT item) FROM item_people",
+        ),
+        (
+            "scanned",
+            "SELECT count(*) FROM facts WHERE error IS NULL AND item IN (SELECT id FROM items)",
+        ),
+        (
+            "scan_failed",
+            "SELECT count(*) FROM facts WHERE error IS NOT NULL AND item IN (SELECT id FROM items)",
         ),
         ("albums", "SELECT count(DISTINCT album) FROM item_albums"),
     ] {

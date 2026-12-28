@@ -27,7 +27,7 @@ const MAX_READ: u64 = 8 << 20;
 
 pub const HOME_ZONE: &str = "home_zone";
 /// The setting that is 1 while `items` lacks something the other tables say.
-const STALE: &str = "stale";
+pub const STALE: &str = "stale";
 const DERIVED_WITH: &str = "derived_with";
 
 /// An item's id: its CRC-32 and size, both known from the zip's directory.
@@ -430,6 +430,13 @@ struct Member {
     size: i64,
 }
 
+/// What a scan read in the file about when and where.
+struct FileFacts {
+    time: Option<jiff::civil::DateTime>,
+    offset_minutes: Option<i32>,
+    position: Option<(f64, f64)>,
+}
+
 #[derive(Default)]
 struct Item {
     kind: String,
@@ -519,6 +526,24 @@ pub fn resolve(db: &Connection, tell: bool) -> Result<(), CliError> {
         .and_then(|mut q| q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
         .map_err(db_error)?;
 
+    let facts: HashMap<String, FileFacts> = db
+        .prepare("SELECT item, camera_time, camera_offset, lat, lon FROM facts")
+        .and_then(|mut q| {
+            q.query_map([], |r| {
+                let time: Option<String> = r.get(1)?;
+                Ok((
+                    r.get(0)?,
+                    FileFacts {
+                        time: time.and_then(|t| t.parse().ok()),
+                        offset_minutes: r.get(2)?,
+                        position: r.get::<_, Option<f64>>(3)?.zip(r.get(4)?),
+                    },
+                ))
+            })?
+            .collect()
+        })
+        .map_err(db_error)?;
+
     let mut items: BTreeMap<String, Item> = BTreeMap::new();
     let mut at = 0;
     while at < members.len() {
@@ -570,7 +595,7 @@ pub fn resolve(db: &Connection, tell: bool) -> Result<(), CliError> {
             .map_err(db_error)?;
     }
     for (id, item) in &items {
-        store_item(&tx, id, item, &home_zone)?;
+        store_item(&tx, id, item, facts.get(id), &home_zone)?;
     }
     set(&tx, STALE, "0")?;
     set(&tx, DERIVED_WITH, &derivation())?;
@@ -593,6 +618,7 @@ fn store_item(
     tx: &Transaction,
     id: &str,
     item: &Item,
+    file: Option<&FileFacts>,
     home_zone: &Option<String>,
 ) -> Result<(), CliError> {
     // One at a time: a large library's sidecars are hundreds of megabytes.
@@ -608,11 +634,12 @@ fn store_item(
     };
     let at = position(&s["geoDataExif"])
         .map(|p| (p, "camera"))
+        .or_else(|| Some((file?.position?, "camera")))
         .or_else(|| position(&s["geoData"]).map(|p| (p, "google")));
     let named = at.and_then(|((lat, lon), _)| gazetteer().name(lat, lon));
     let taken = times::weigh(&Clues {
         google: seconds(&s["photoTakenTime"]),
-        camera: None,
+        camera: file.and_then(|f| Some((f.time?, f.offset_minutes))),
         name: names::time(&item.name),
         place_zone: named.as_ref().map(|n| n.zone.clone()),
         home_zone: home_zone.clone(),

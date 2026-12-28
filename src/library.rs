@@ -8,6 +8,7 @@ use pk_cli_core::CliError;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
+use crate::fetch;
 use crate::index;
 use crate::place::distance_km;
 
@@ -18,6 +19,7 @@ use crate::place::distance_km;
 const STEPS: &[&str] = &[
     include_str!("schema/1-index.sql"),
     include_str!("schema/2-search.sql"),
+    include_str!("schema/3-scan.sql"),
 ];
 /// Rebuilding the items of a large library keeps others waiting this long.
 const PATIENCE: Duration = Duration::from_secs(300);
@@ -68,6 +70,7 @@ impl Library {
             fs::create_dir_all(folder).map_err(failed)?;
             private(folder).map_err(failed)?;
         }
+        only_for_the_owner();
         let path = folder.join("index.sqlite");
         // SQLite gives the files beside it the same mode.
         private_file(&path).map_err(failed)?;
@@ -82,6 +85,13 @@ impl Library {
         db.pragma_update(None, "foreign_keys", true)
             .map_err(db_error)?;
         Self::brought_up_to_date(db, at)
+    }
+
+    /// Open an index that is there, to change it.
+    pub fn open_to_change(at: &Folder) -> Result<Self, CliError> {
+        // `open` says it well when there is none.
+        Self::open(at)?;
+        Self::create(at)
     }
 
     /// Open an index that is there, to read it.
@@ -139,6 +149,10 @@ impl Library {
             .with_remedy("run `tps self-update`"));
         } else if index::derived_otherwise(&db)? {
             index::resolve(&db, !at.quiet)?;
+        } else if !fetch::is_busy(folder) {
+            // A pass that was stopped left it. One that runs does it at its
+            // end, and would leave it again after each photo.
+            index::resolve_if_stale(&db)?;
         }
         Ok(Library {
             db,
@@ -157,6 +171,16 @@ fn version(db: &Connection) -> Result<usize, CliError> {
     db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
         .map(|v| usize::try_from(v).unwrap_or(usize::MAX))
         .map_err(db_error)
+}
+
+/// Whatever this run writes from here on, in a library whose folder others may
+/// look into too: small copies, scratch files, and what other programs make.
+fn only_for_the_owner() {
+    #[cfg(unix)]
+    // SAFETY: it sets a number of this process and cannot fail.
+    unsafe {
+        libc::umask(0o077);
+    }
 }
 
 /// The index says where and when photos were taken: only for its owner.

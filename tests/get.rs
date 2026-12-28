@@ -143,8 +143,9 @@ fn ids_come_on_standard_input() {
     let v = e.tps_reading(&found, &args).json();
     assert_eq!(v["items"].as_array().unwrap().len(), 3);
     // A search that found nothing.
-    let v = e.tps_reading("", &args).json();
-    assert_eq!(v["items"].as_array().unwrap().len(), 0);
+    let ran = e.tps_reading("", &args);
+    assert_eq!(ran.json()["items"].as_array().unwrap().len(), 0);
+    assert!(ran.stderr.contains("no ids"), "{}", ran.stderr);
 }
 
 #[test]

@@ -228,6 +228,13 @@ pub fn unpack(from: &mut dyn Read, member: Packed, to: &mut dyn Write) -> io::Re
     Ok(())
 }
 
+/// Whether an error of `unpack` is about what the zip holds, and not about
+/// reading or writing it.
+pub fn is_damage(e: &io::Error) -> bool {
+    use io::ErrorKind::{InvalidData, InvalidInput, UnexpectedEof};
+    matches!(e.kind(), InvalidData | InvalidInput | UnexpectedEof)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

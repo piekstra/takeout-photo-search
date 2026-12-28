@@ -56,7 +56,7 @@ pub fn locate(db: &Connection, item: &str) -> Result<Vec<Located>, CliError> {
                 packed: Packed {
                     crc: r.get(8)?,
                     size: unsigned(r, 9)?,
-                    packed: r.get::<_, i64>(10)? as u64,
+                    packed: unsigned(r, 10)?,
                     method: r.get(11)?,
                 },
             })
@@ -99,6 +99,9 @@ pub fn run(
         } else {
             wanted.push(id.clone());
         }
+    }
+    if wanted.is_empty() && !quiet {
+        eprintln!("no ids were given");
     }
     // Every id is looked up before anything is written.
     let mut seen = HashSet::new();
@@ -153,7 +156,7 @@ pub fn run(
                 Ok(()) => files.push(report(l, path, true)),
                 Err(e) => {
                     let code = match e.kind() {
-                        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof => "damaged",
+                        _ if ziptoc::is_damage(&e) => "damaged",
                         io::ErrorKind::AlreadyExists => "name_taken",
                         _ => "not_written",
                     };
