@@ -4,7 +4,7 @@ profile `me`. A file's id is its name after `id-`. Each call is a line in
 FAKE_DRIVE/calls. FAKE_GDRV makes it fail: `signed-out`, `lapses` to be so once
 bytes are read, `down` when Drive does not
 answer then, `cut` to end in the middle of the bytes, `hangs` to stay silent
-there, or `no-md5` to leave that out. With `moved` the files are in FOLDER2."""
+there, `cp-cut` to fail after an upload, or `no-md5` to leave that out. With `moved` the files are in FOLDER2."""
 
 import hashlib
 import json
@@ -53,6 +53,8 @@ if command == "cp":
     data = open(args[1], "rb").read()
     with open(os.path.join(drive, wanted.removeprefix("FOLDER/")), "wb") as f:
         f.write(data)
+    if mode == "cp-cut":
+        fail(5, "Drive did not answer")
     print(json.dumps({"schema": "drive-copy/v1"}))
     sys.exit(0)
 name = wanted.removeprefix("id-")

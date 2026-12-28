@@ -127,6 +127,52 @@ fn the_export_and_the_library_are_no_place_for_it() {
         assert_eq!(ran.code, 2, "{}", ran.stderr);
     }
     assert_eq!(names(&export), ["takeout-001.zip"]);
+    assert!(!library.exists(), "made before it was refused");
+    for wrong in ["-1", "nan", "inf"] {
+        let flag = format!("--keep-free={wrong}");
+        assert_eq!(e.tps(&["mirror", "elsewhere", &flag]).code, 2, "{wrong}");
+    }
+}
+
+#[test]
+fn a_mirror_is_not_indexed() {
+    let e = scanned();
+    let to = e.root.path().join("mirror");
+    e.tps(&["--json", "mirror", to.to_str().unwrap()]).json();
+    let zip = to.join("tps-files-000001.zip");
+    for source in [&to, &zip] {
+        let ran = e.tps(&["index", source.to_str().unwrap()]);
+        assert_eq!(ran.code, 2, "{}", ran.stderr);
+        assert!(ran.stderr.contains("tps mirror"), "{}", ran.stderr);
+    }
+    assert_eq!(e.tps(&["--json", "status"]).json()["archives"], 1);
+}
+
+#[test]
+fn a_run_that_stops_on_the_way_goes_on_later() {
+    let e = scanned();
+    let to = e.root.path().join("mirror");
+    let mirror = || e.tps(&["--json", "mirror", to.to_str().unwrap()]);
+    // Takes no room itself, and has more bytes than this disk has free.
+    let folder = e.root.path().join("library/sound/zz");
+    fs::create_dir_all(&folder).unwrap();
+    let huge = fs::File::create(folder.join("huge.m4a")).unwrap();
+    huge.set_len(8 << 40).unwrap();
+    let v = mirror().partial();
+    assert_eq!(
+        (&v["files"], &v["left"], &v["index"]),
+        (&2.into(), &1.into(), &false.into()),
+        "{v}"
+    );
+    assert_eq!(names(&to), ["tps-files-000001.zip"]);
+    huge.set_len(10).unwrap();
+    assert_eq!(mirror().json()["files"], 1);
+    let all = [
+        "tps-files-000001.zip",
+        "tps-files-000002.zip",
+        "tps-index.zip",
+    ];
+    assert_eq!(names(&to), all);
 }
 
 #[test]
@@ -148,4 +194,16 @@ fn it_goes_to_drive_too() {
     }
     let there = names(&drive);
     assert_eq!(there.len(), 3, "the files, the index, the calls: {there:?}");
+
+    // The upload arrives, but the run hears nothing of it.
+    let id = e.tps(&["search", "--ids", "a.jpg"]).stdout;
+    let small = format!("library/small/{}/{}.jpg", &id[..2], id.trim());
+    fs::write(e.root.path().join(small), picture(3)).unwrap();
+    let args = ["--json", "mirror", "gdrive:me/FOLDER"];
+    let cut = [&env[..], &[("FAKE_GDRV", "cp-cut")]].concat();
+    assert_eq!(e.tps_with(&cut, &args).code, 5);
+    let left = names(&drive);
+    assert_eq!(left.len(), 4, "{left:?}");
+    assert_eq!(e.tps_with(&env, &args).json()["files"], 1);
+    assert_eq!(names(&drive), left, "the zip that was left is replaced");
 }

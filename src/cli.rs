@@ -69,6 +69,10 @@ pub enum Command {
     /// sounds, in a folder on disk or in Google Drive. Each run adds zips with
     /// what is new and replaces the index; nothing is deleted. Unpacked over
     /// each other in the order of their names, they are the library again.
+    ///
+    /// Exit code 1 means that it stopped early, for lack of space: run it again
+    /// to go on. The report has `destination`, `files`, `bytes`, `left`, `index`
+    /// (whether that was sent) and, after a stop, `stopped`.
     Mirror(MirrorArgs),
     /// The models for kinds of sound and for species, and which are downloaded;
     /// `get` downloads one.
@@ -282,6 +286,7 @@ pub struct PassArgs {
     #[arg(
         long,
         value_name = "GB",
+        value_parser = gigabytes,
         default_value_t = 2.0,
         help_heading = "Limits"
     )]
@@ -291,6 +296,7 @@ pub struct PassArgs {
     #[arg(
         long,
         value_name = "GB",
+        value_parser = gigabytes,
         default_value_t = 20.0,
         help_heading = "Limits"
     )]
@@ -303,11 +309,11 @@ pub struct PassArgs {
 
 impl PassArgs {
     pub fn scratch_bytes(&self) -> u64 {
-        (self.scratch_limit.max(0.0) * 1e9) as u64
+        (self.scratch_limit * 1e9) as u64
     }
 
     pub fn keep_free_bytes(&self) -> u64 {
-        (self.keep_free.max(0.0) * 1e9) as u64
+        (self.keep_free * 1e9) as u64
     }
 
     pub fn jobs(&self) -> usize {
@@ -630,7 +636,13 @@ pub enum ModelsCommand {
     },
 }
 
-/// A number from 0 to 1.
+fn gigabytes(typed: &str) -> Result<f64, String> {
+    match typed.parse::<f64>() {
+        Ok(n) if n >= 0.0 && n.is_finite() => Ok(n),
+        _ => Err("it is a number of gigabytes, 0 or more".into()),
+    }
+}
+
 fn megabytes(typed: &str) -> Result<f64, String> {
     match typed.parse::<f64>() {
         Ok(n) if n >= 1.0 && n.is_finite() => Ok(n),
@@ -638,6 +650,7 @@ fn megabytes(typed: &str) -> Result<f64, String> {
     }
 }
 
+/// A number from 0 to 1.
 fn share(typed: &str) -> Result<f64, String> {
     match typed.parse() {
         Ok(n) if (0.0..=1.0).contains(&n) => Ok(n),
@@ -679,6 +692,7 @@ pub struct MirrorArgs {
     #[arg(
         long,
         value_name = "GB",
+        value_parser = gigabytes,
         default_value_t = 20.0,
         help_heading = "Limits"
     )]
