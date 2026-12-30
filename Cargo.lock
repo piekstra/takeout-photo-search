@@ -1225,13 +1225,13 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pk-cli-buildinfo"
-version = "0.57.0"
-source = "git+https://github.com/piekstra/cli-common?tag=v0.57.0#45cfe52918490bba42ee583462fb08b3d5d9e4d3"
+version = "0.60.0"
+source = "git+https://github.com/piekstra/cli-common?tag=v0.60.0#9f96d038d39e3ed8db63ae7519f567761bec6177"
 
 [[package]]
 name = "pk-cli-core"
-version = "0.57.0"
-source = "git+https://github.com/piekstra/cli-common?tag=v0.57.0#45cfe52918490bba42ee583462fb08b3d5d9e4d3"
+version = "0.60.0"
+source = "git+https://github.com/piekstra/cli-common?tag=v0.60.0#9f96d038d39e3ed8db63ae7519f567761bec6177"
 dependencies = [
  "clap",
  "libc",
@@ -1242,8 +1242,8 @@ dependencies = [
 
 [[package]]
 name = "pk-cli-selfupdate"
-version = "0.57.0"
-source = "git+https://github.com/piekstra/cli-common?tag=v0.57.0#45cfe52918490bba42ee583462fb08b3d5d9e4d3"
+version = "0.60.0"
+source = "git+https://github.com/piekstra/cli-common?tag=v0.60.0#9f96d038d39e3ed8db63ae7519f567761bec6177"
 dependencies = [
  "clap",
  "flate2",
@@ -1258,7 +1258,7 @@ dependencies = [
 [[package]]
 name = "pk-keyread"
 version = "1.0.0"
-source = "git+https://github.com/piekstra/cli-common?tag=v0.57.0#45cfe52918490bba42ee583462fb08b3d5d9e4d3"
+source = "git+https://github.com/piekstra/cli-common?tag=v0.60.0#9f96d038d39e3ed8db63ae7519f567761bec6177"
 dependencies = [
  "core-foundation",
  "libc",
@@ -1877,7 +1877,7 @@ dependencies = [
 
 [[package]]
 name = "takeout-photo-search"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "assert_cmd",
  "clap",

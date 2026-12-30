@@ -1,6 +1,6 @@
 [package]
 name = "takeout-photo-search"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 rust-version = "1.89"
 description = "Turn a Google Photos Takeout export, on disk or in Google Drive, into a local searchable index of photos and videos. Unofficial; not affiliated with Google."
@@ -29,8 +29,8 @@ regex = "1"
 # SQLite is compiled in, with FTS5.
 rusqlite = { version = "0.44", features = ["bundled", "functions"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-pk-cli-core = { git = "https://github.com/piekstra/cli-common", tag = "v0.57.0" }
-pk-cli-selfupdate = { git = "https://github.com/piekstra/cli-common", tag = "v0.57.0" }
+pk-cli-core = { git = "https://github.com/piekstra/cli-common", tag = "v0.60.0" }
+pk-cli-selfupdate = { git = "https://github.com/piekstra/cli-common", tag = "v0.60.0" }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp", "tiff", "bmp"] }
 kamadak-exif = "0.6.2"
 tempfile = "3.27.0"
